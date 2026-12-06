@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=../schema/hypelist-sync.schema.json
+lists:
+  - title: Movies to watch
+    type: movies
+    categories:
+      To Watch:
+        - Interstellar
+        - Dune (2021)
+        - title: Perfect Days
+          note: Recommended by a friend
+      Watched:
+        - title: The Matrix
+          rating: 4.5
+
+  - title: Weekend trip
+    type: checklist
+    items:
+      - Book the hotel
+      - Pack the camera
+      - title: Check the train times
+        link: https://www.thetrainline.com

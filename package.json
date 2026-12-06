@@ -1,0 +1,54 @@
+{
+  "name": "hypelist-sync",
+  "version": "0.1.0",
+  "description": "Unofficial CLI and MCP server to create and sync Hypelist lists from a YAML file.",
+  "license": "MIT",
+  "type": "module",
+  "keywords": [
+    "hypelist",
+    "lists",
+    "cli",
+    "mcp",
+    "model-context-protocol",
+    "yaml"
+  ],
+  "bin": {
+    "hypelist-sync": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "schema",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsdown",
+    "dev": "node --experimental-strip-types src/cli/index.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run",
+    "schema": "node --experimental-strip-types scripts/gen-schema.ts",
+    "check": "pnpm typecheck && pnpm lint && pnpm test"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.9.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@napi-rs/keyring": "^2.1.2",
+    "commander": "^15.1.0",
+    "p-retry": "^9.0.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "@types/node": "^24.19.4",
+    "tsdown": "^0.23.8",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "packageManager": "pnpm@12.21.0"
+}

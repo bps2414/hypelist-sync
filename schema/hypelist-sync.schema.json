@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "lists": {
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "movies",
+              "tv",
+              "books",
+              "music",
+              "games",
+              "places",
+              "products",
+              "fitness",
+              "links",
+              "checklist",
+              "mixed",
+              "other"
+            ],
+            "description": "List type. movies, tv, books, music, games and places are matched against the catalog."
+          },
+          "public": {
+            "default": false,
+            "description": "New lists are private unless this is true.",
+            "type": "boolean"
+          },
+          "categories": {
+            "description": "Category name -> items. Missing categories are created.",
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1
+            },
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Title to search for, or the text of a free-text item."
+                      },
+                      "year": {
+                        "description": "Release year, used to pick the right match.",
+                        "type": "integer",
+                        "minimum": 1000,
+                        "maximum": 3000
+                      },
+                      "type": {
+                        "description": "Catalog to search for this item. Defaults to the list type; useful in mixed lists.",
+                        "type": "string",
+                        "enum": ["movies", "tv", "books", "music", "games", "places"]
+                      },
+                      "note": {
+                        "description": "Your note or review.",
+                        "type": "string"
+                      },
+                      "link": {
+                        "description": "Optional link.",
+                        "type": "string",
+                        "format": "uri"
+                      },
+                      "rating": {
+                        "description": "Rating from 0 to 5 (half steps allowed).",
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 5
+                      },
+                      "match": {
+                        "description": "\"auto\" (default) searches the catalog, \"none\" adds free text, anything else pins a catalog id.",
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": ["title"],
+                    "additionalProperties": false
+                  }
+                ],
+                "description": "An item. A plain string is a title; \"Dune (2021)\" also sets the year."
+              }
+            }
+          },
+          "items": {
+            "description": "Items without a category.",
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "title": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "Title to search for, or the text of a free-text item."
+                    },
+                    "year": {
+                      "description": "Release year, used to pick the right match.",
+                      "type": "integer",
+                      "minimum": 1000,
+                      "maximum": 3000
+                    },
+                    "type": {
+                      "description": "Catalog to search for this item. Defaults to the list type; useful in mixed lists.",
+                      "type": "string",
+                      "enum": ["movies", "tv", "books", "music", "games", "places"]
+                    },
+                    "note": {
+                      "description": "Your note or review.",
+                      "type": "string"
+                    },
+                    "link": {
+                      "description": "Optional link.",
+                      "type": "string",
+                      "format": "uri"
+                    },
+                    "rating": {
+                      "description": "Rating from 0 to 5 (half steps allowed).",
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 5
+                    },
+                    "match": {
+                      "description": "\"auto\" (default) searches the catalog, \"none\" adds free text, anything else pins a catalog id.",
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": ["title"],
+                  "additionalProperties": false
+                }
+              ],
+              "description": "An item. A plain string is a title; \"Dune (2021)\" also sets the year."
+            }
+          }
+        },
+        "required": ["title", "type"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["lists"],
+  "additionalProperties": false,
+  "description": "hypelist-sync spec: the lists you want to exist on your Hypelist account.",
+  "title": "hypelist-sync spec"
+}

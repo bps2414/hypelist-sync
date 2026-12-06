@@ -18,9 +18,11 @@ lists:
         - { title: The Matrix, rating: 4.5 }
 ```
 
-The extension adds a **Sync lists** button to hypelist.com. Paste the spec, click **Preview**, and it shows what it will do: which lists and categories it creates, which catalog entry (poster and metadata included) it picked for each title, and which ones you should double-check. Click **Apply** and it adds what's missing. Running it again only adds new items; nothing is ever edited or deleted.
+The extension adds a **Bulk add** button to hypelist.com. In **Simple** mode you pick a list (or name a new one), optionally a category, and paste one title per line. **YAML** mode takes the full spec above, for several lists at once.
 
-**Load a list** turns one of your existing lists back into a spec, so you can extend it or keep a backup.
+**Review changes** shows what will happen before anything is saved: which lists and categories get created, the catalog entry (with poster) picked for each title, rows to double-check in yellow, and titles already on the list. **Add N items** saves only what's missing. Nothing is ever edited or deleted.
+
+In YAML mode, **Start from → One of my lists** turns an existing list back into a spec, so you can extend it or keep a backup.
 
 ## Install
 
@@ -34,7 +36,7 @@ pnpm build          # writes dist/extension/
 - **Firefox** (128+): open `about:debugging#/runtime/this-firefox`, click _Load Temporary Add-on…_ and pick `dist/extension/manifest.json`. Temporary add-ons are removed when Firefox restarts; a permanent install needs the add-on to be signed by Mozilla (for example `web-ext sign --channel unlisted`).
 - **Chrome / Edge**: open `chrome://extensions`, enable _Developer mode_, click _Load unpacked_ and pick `dist/extension`.
 
-Then open hypelist.com, sign in, and click **Sync lists** in the bottom-right corner.
+Then open hypelist.com, sign in, and click **Bulk add** in the bottom-right corner.
 
 ## Spec format
 
@@ -68,7 +70,7 @@ The extension doesn't need an AI, but this is the easiest way to turn a messy pi
 
 > Organize these into Hypelist lists using this YAML format: (paste the tables above). Group them into lists and categories that make sense. Put the year in parentheses when a title is ambiguous.
 
-Then paste the result into the extension and preview it.
+Then paste the result into YAML mode and review it.
 
 ## Check a spec offline
 

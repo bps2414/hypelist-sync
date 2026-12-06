@@ -21,7 +21,7 @@ function toItemSpec(item: Item): ItemSpec {
   else spec.match = "none";
   if (item.notes) spec.note = item.notes;
   if (item.link) spec.link = item.link;
-  if (typeof item.rate === "number") spec.rating = item.rate / 10;
+  if (item.rate) spec.rating = item.rate / 10;
   return spec;
 }
 

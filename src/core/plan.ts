@@ -281,18 +281,29 @@ function resolveListVisuals(
     ...(requested.color ? { color: requested.color } : {}),
     ...(requested.emoji ? { emoji: requested.emoji } : {}),
     ...(requested.style ? { style: requested.style } : {}),
+    ...(requested.layout ? { layout: requested.layout } : {}),
+    ...(requested.ranked !== undefined ? { ranked: requested.ranked } : {}),
   };
 
   const wantAutoCover =
     requested.coverMode === "auto" ||
     (fallbackAutoCover && !visuals.coverImage && requested.coverMode !== "custom");
 
-  if (wantAutoCover && !visuals.coverImage && candidates[0]) {
+  // If user gave a custom banner URL without a custom cover, use it as the cover/header too.
+  if (
+    requested.bannerMode === "custom" &&
+    visuals.bannerImage &&
+    requested.coverMode !== "custom"
+  ) {
+    visuals.coverImage = visuals.bannerImage;
+  } else if (wantAutoCover && !visuals.coverImage && candidates[0]) {
     visuals.coverImage = candidates[0].image;
   }
 
-  if (requested.bannerMode === "auto" && !visuals.bannerImage) {
-    const pick = candidates[1] ?? candidates[0];
+  if (requested.bannerMode === "same" && !visuals.bannerImage && visuals.coverImage) {
+    visuals.bannerImage = visuals.coverImage;
+  } else if (requested.bannerMode === "auto" && !visuals.bannerImage) {
+    const pick = visuals.coverImage ? { image: visuals.coverImage } : candidates[0];
     if (pick) visuals.bannerImage = pick.image;
   }
 
@@ -301,7 +312,15 @@ function resolveListVisuals(
 
 function hasAnyVisuals(v: ListVisuals): boolean {
   return Boolean(
-    v.description || v.coverImage || v.bannerImage || v.color || v.emoji || v.style || v.rawCover,
+    v.description ||
+      v.coverImage ||
+      v.bannerImage ||
+      v.color ||
+      v.emoji ||
+      v.style ||
+      (v.layout && v.layout !== "list") ||
+      v.ranked ||
+      v.rawCover,
   );
 }
 
@@ -314,6 +333,8 @@ function hasVisualChanges(next: ListVisuals, current?: ListVisuals): boolean {
   if (next.color && next.color !== current.color) return true;
   if (next.emoji && next.emoji !== current.emoji) return true;
   if (next.style && next.style !== current.style) return true;
+  if (next.layout && next.layout !== current.layout) return true;
+  if (next.ranked !== undefined && next.ranked !== current.ranked) return true;
   return false;
 }
 

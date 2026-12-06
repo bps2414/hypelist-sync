@@ -25,6 +25,29 @@ export const LIST_TYPES = {
 export type ListType = keyof typeof LIST_TYPES;
 export type ApiListType = (typeof LIST_TYPES)[ListType];
 
+/** Visual layout / presentation modes for lists. */
+export const LIST_LAYOUTS = ["list", "ranked", "tier", "grid", "shelf"] as const;
+export type ListLayout = (typeof LIST_LAYOUTS)[number];
+
+/** Catalog-backed list types vs custom/free-text list types for organized UI pickers. */
+export const CATALOG_LIST_TYPES: readonly ListType[] = [
+  "movies",
+  "tv",
+  "music",
+  "books",
+  "games",
+  "places",
+  "mixed",
+] as const;
+
+export const CUSTOM_LIST_TYPES: readonly ListType[] = [
+  "checklist",
+  "products",
+  "links",
+  "fitness",
+  "other",
+] as const;
+
 /** Types the catalog search can filter by. Other list types only hold free-text items. */
 export const SEARCHABLE_TYPES = ["movies", "tv", "books", "music", "games", "places"] as const;
 export type SearchableType = (typeof SEARCHABLE_TYPES)[number];

@@ -2,7 +2,9 @@ import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import {
   isSafeHttpUrl,
+  LIST_LAYOUTS,
   LIST_TYPES,
+  type ListLayout,
   type ListType,
   SEARCHABLE_TYPES,
   type SearchableType,
@@ -27,6 +29,22 @@ const coverValueSchema = z
   .refine((value) => value === "auto" || value === "none" || isSafeHttpUrl(value), {
     message: 'Must be "auto", "none", or a valid http(s) image URL.',
   });
+
+const bannerValueSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .refine(
+    (value) => value === "auto" || value === "same" || value === "none" || isSafeHttpUrl(value),
+    {
+      message: 'Must be "auto", "same", "none", or a valid http(s) image URL.',
+    },
+  );
+
+const listLayoutSchema = z
+  .enum(LIST_LAYOUTS as unknown as [ListLayout, ...ListLayout[]])
+  .describe("Visual presentation format: list, ranked, tier, grid, or shelf.");
 
 const colorSchema = z
   .string()
@@ -96,6 +114,21 @@ const itemObjectSchema = z
       .max(5)
       .optional()
       .describe("Rating from 0 to 5 (half steps allowed)."),
+    tier: z
+      .string()
+      .trim()
+      .min(1)
+      .max(12)
+      .optional()
+      .describe("Tier grade for Tier Lists (e.g. S, A, B, C, D, F)."),
+    rank: z
+      .number()
+      .int()
+      .min(1)
+      .max(1000)
+      .optional()
+      .describe("Explicit rank position for ranked lists."),
+    done: z.boolean().optional().describe("Checked state for checklist items."),
     categories: z
       .array(z.string().trim().min(1).max(80))
       .max(10)
@@ -120,6 +153,8 @@ export const listSpecSchema = z
   .object({
     title: z.string().trim().min(1).max(120),
     type: listTypeSchema,
+    layout: listLayoutSchema.optional(),
+    ranked: z.boolean().optional().describe("Mark list as ranked/numbered (e.g. Top 10)."),
     description: z
       .string()
       .trim()
@@ -128,9 +163,9 @@ export const listSpecSchema = z
       .describe("Optional list description / subtitle."),
     public: z.boolean().default(false).describe("New lists are private unless this is true."),
     cover: listCoverSpecSchema.optional(),
-    banner: coverValueSchema
+    banner: bannerValueSchema
       .optional()
-      .describe('Optional banner image URL (https://), "auto", or "none".'),
+      .describe('Optional banner image URL (https://), "auto", "same", or "none".'),
     color: colorSchema.optional().describe("Optional cover accent/background color."),
     emoji: z.string().trim().min(1).max(12).optional().describe("Optional list emoji."),
     categories: z
@@ -163,7 +198,7 @@ export type ListCoverSpec = z.output<typeof listCoverSpecSchema>;
 /** Resolved list visual instructions prior to auto-cover selection. */
 export interface NormalizedListVisuals extends ListVisuals {
   coverMode: "auto" | "custom" | "none";
-  bannerMode: "auto" | "custom" | "none";
+  bannerMode: "auto" | "same" | "custom" | "none";
 }
 
 /** An item with shorthand expanded and its category attached. */
@@ -176,6 +211,9 @@ export interface NormalizedItem {
   note?: string;
   link?: string;
   rating?: number;
+  tier?: string;
+  rank?: number;
+  done?: boolean;
   /** "auto" searches, "none" is free text, any other value is a pinned catalog id. */
   match: string;
   category?: string;
@@ -223,13 +261,16 @@ export function normalizeListVisuals(list: ListSpec): NormalizedListVisuals {
     if (list.cover.style) style = list.cover.style;
   }
 
-  let bannerMode: "auto" | "custom" | "none" = "none";
+  let bannerMode: "auto" | "same" | "custom" | "none" = "none";
   let bannerImage: string | undefined;
   if (list.banner === "auto") bannerMode = "auto";
+  else if (list.banner === "same") bannerMode = "same";
   else if (list.banner && list.banner !== "none") {
     bannerMode = "custom";
     bannerImage = list.banner;
   }
+
+  const ranked = list.ranked ?? (list.layout === "ranked" ? true : undefined);
 
   return {
     coverMode,
@@ -240,6 +281,8 @@ export function normalizeListVisuals(list: ListSpec): NormalizedListVisuals {
     ...(color ? { color } : {}),
     ...(emoji ? { emoji } : {}),
     ...(style ? { style } : {}),
+    ...(list.layout ? { layout: list.layout } : {}),
+    ...(ranked !== undefined ? { ranked } : {}),
   };
 }
 

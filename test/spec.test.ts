@@ -111,6 +111,27 @@ lists:
     );
   });
 
+  it("parses layout, ranked, and banner: same options", () => {
+    const spec = parseSpecYaml(`
+lists:
+  - title: Top 10
+    type: movies
+    layout: ranked
+    cover: auto
+    banner: same
+    items: [Interstellar (2014)]
+`);
+    const list = spec.lists[0];
+    if (!list) throw new Error("expected one list");
+    const visuals = normalizeListVisuals(list);
+    expect(visuals).toMatchObject({
+      layout: "ranked",
+      ranked: true,
+      coverMode: "auto",
+      bannerMode: "same",
+    });
+  });
+
   it("rejects ratings outside 0-5", () => {
     expect(() =>
       parseSpecYaml("lists: [{ title: X, type: movies, items: [{ title: Y, rating: 7 }] }]"),

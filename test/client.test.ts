@@ -122,13 +122,13 @@ describe("HypelistClient anti-ban & resilience", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("sends rich cover/description on createList and gracefully falls back on 400", async () => {
+  it("sends clean Hypelist cover/dominantColor/settings on createList and gracefully falls back on 400", async () => {
     const bodies: unknown[] = [];
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
       const parsed = JSON.parse(String(init?.body ?? "{}"));
       bodies.push(parsed);
-      if (bodies.length === 1) {
-        return jsonResponse({ errorMessage: "unknown field banner" }, 400);
+      if (bodies.length <= 2) {
+        return jsonResponse({ errorMessage: "validation error" }, 400);
       }
       return jsonResponse({
         data: { id: "list-1", title: "Cinema", type: "Movies", isPublic: false },
@@ -147,9 +147,8 @@ describe("HypelistClient anti-ban & resilience", () => {
       visuals: {
         description: "Sci-fi",
         coverImage: "https://cdn.example.com/a.jpg",
-        bannerImage: "https://cdn.example.com/b.jpg",
         color: "#111827",
-        emoji: "🎬",
+        layout: "tier",
       },
     });
 
@@ -157,14 +156,19 @@ describe("HypelistClient anti-ban & resilience", () => {
     expect(created.visualFallbackWarning).toBeTruthy();
     expect(bodies[0]).toMatchObject({
       description: "Sci-fi",
-      banner: "https://cdn.example.com/b.jpg",
+      dominantColor: "#111827",
+      settings: { view: "tiers", sort: "categories" },
       cover: {
         image: "https://cdn.example.com/a.jpg",
-        color: "#111827",
-        emoji: "🎬",
       },
     });
-    expect(bodies[1]).toMatchObject({ cover: {} });
+    // Stage 1 fallback retries clean cover + description without settings/dominantColor
+    expect(bodies[1]).toMatchObject({
+      description: "Sci-fi",
+      cover: { image: "https://cdn.example.com/a.jpg" },
+    });
+    // Stage 2 fallback retries minimal payload
+    expect(bodies[2]).toMatchObject({ cover: {} });
   });
 
   it("infers cover/banner keys dynamically from existing account lists", () => {

@@ -1,6 +1,6 @@
 import { type ApiErrorKind, HypelistApiError, type HypelistClient } from "../api/client.ts";
 import { LIST_TYPES, listUrl } from "../api/endpoints.ts";
-import type { SearchHit } from "../api/schemas.ts";
+import { extractListVisuals, type SearchHit } from "../api/schemas.ts";
 import { buildItemPatch, buildItemPayload } from "./payload.ts";
 import {
   itemCategories,
@@ -83,7 +83,28 @@ export async function applyPlan(
         );
         listId = created.id;
         result.created = true;
-        if (created.visualFallbackWarning) {
+        const returnedVisuals = extractListVisuals({ uid: created.id, ...created });
+        const wantedVisualPatch =
+          list.updateVisuals &&
+          (Boolean(created.visualFallbackWarning) ||
+            Boolean(list.visuals.coverImage && !returnedVisuals.coverImage) ||
+            Boolean(list.visuals.bannerImage && !returnedVisuals.bannerImage));
+
+        if (wantedVisualPatch) {
+          options.onProgress?.(`Applying cover/banner for "${list.title}"`);
+          const visResult = await client.updateList(
+            listId,
+            { visuals: list.visuals, visualShape: plan.visualShape },
+            options.signal,
+          );
+          if (visResult.applied) {
+            result.visualsUpdated = true;
+            if (visResult.warning) result.warnings.push(visResult.warning);
+          } else {
+            if (created.visualFallbackWarning) result.warnings.push(created.visualFallbackWarning);
+            else if (visResult.warning) result.warnings.push(visResult.warning);
+          }
+        } else if (created.visualFallbackWarning) {
           result.warnings.push(created.visualFallbackWarning);
         } else if (list.updateVisuals) {
           result.visualsUpdated = true;
@@ -104,9 +125,12 @@ export async function applyPlan(
 
       const categoryIds = await ensureCategories(client, listId, list.categories, options.signal);
       const seen = new Set(list.existingKeys);
+      const isRanked = Boolean(list.visuals.ranked || list.visuals.layout === "ranked");
+      let rankCounter = 0;
 
       for (const planned of list.items) {
         const { item } = planned;
+        rankCounter += 1;
 
         if (planned.action === "exists") {
           result.skipped.push(item.title);
@@ -157,7 +181,10 @@ export async function applyPlan(
           options.onProgress?.(`${list.title}: adding ${hit?.title ?? item.title}`);
           await client.addItem(
             listId,
-            buildItemPayload(item, hit, list.type, catIds),
+            buildItemPayload(item, hit, list.type, catIds, {
+              ...(list.visuals.layout ? { layout: list.visuals.layout } : {}),
+              ...(isRanked ? { rank: rankCounter } : {}),
+            }),
             options.signal,
           );
           for (const key of keys) seen.add(key);

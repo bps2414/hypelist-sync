@@ -30,6 +30,8 @@ function toItemSpec(item: Item): ItemSpec {
   if (item.notes) spec.note = item.notes;
   if (item.link && isSafeHttpUrl(item.link)) spec.link = item.link.trim();
   if (item.rate) spec.rating = item.rate / 10;
+  if (item.tier?.trim()) spec.tier = item.tier.trim();
+  if (item.checkmark) spec.done = true;
   return spec;
 }
 
@@ -68,6 +70,8 @@ export async function exportList(
   return {
     title: list.title,
     type: fromApiListType(list.type),
+    ...(visuals.layout && visuals.layout !== "list" ? { layout: visuals.layout } : {}),
+    ...(visuals.ranked ? { ranked: true } : {}),
     public: list.isPublic ?? false,
     ...(visuals.description ? { description: visuals.description } : {}),
     ...(coverSpec ? { cover: coverSpec } : {}),

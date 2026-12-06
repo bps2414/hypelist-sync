@@ -1,4 +1,4 @@
-import { isSafeHttpUrl, LIST_TYPES, type ListType } from "../api/endpoints.ts";
+import { isSafeHttpUrl, LIST_TYPES, type ListLayout, type ListType } from "../api/endpoints.ts";
 import type { Item, NewItemPayload, SearchHit, UpdateItemPayload } from "../api/schemas.ts";
 import type { NormalizedItem } from "./spec.ts";
 
@@ -8,12 +8,21 @@ const IMAGE_SOURCES: Record<string, string> = {
   spotify: "https://open.spotify.com",
 };
 
+/** Infers a Hypelist tier letter (S/A/B/C/D/F) from a section name like "S - Masterpiece" or "Tier A". */
+export function inferTierFromCategory(category?: string): string | undefined {
+  if (!category) return undefined;
+  const cleaned = category.trim().replace(/^tier\s+/i, "");
+  const match = /^([SABCDEF])(?:\b|[\s\-–—:])/i.exec(cleaned);
+  return match?.[1]?.toUpperCase();
+}
+
 /** Builds the body the web app sends when adding an item. Pure, so it is unit-tested. */
 export function buildItemPayload(
   item: NormalizedItem,
   hit: SearchHit | undefined,
   listType: ListType,
   categoryId?: string | string[],
+  options: { layout?: ListLayout; rank?: number } = {},
 ): NewItemPayload {
   const customImage = item.image && isSafeHttpUrl(item.image) ? item.image.trim() : undefined;
   const hitImage = hit?.image && isSafeHttpUrl(hit.image) ? hit.image.trim() : undefined;
@@ -47,6 +56,16 @@ export function buildItemPayload(
   if (item.note) payload.notes = item.note;
   if (item.link) payload.link = item.link;
   if (item.rating !== undefined) payload.rate = Math.round(item.rating * 10);
+
+  const tier =
+    item.tier?.trim() ||
+    (options.layout === "tier" ? inferTierFromCategory(item.category) : undefined);
+  if (tier) payload.tier = tier;
+
+  const rank = item.rank ?? options.rank;
+  if (rank !== undefined) payload.rank = rank;
+
+  if (item.done !== undefined) payload.checkmark = item.done;
 
   const ids = Array.isArray(categoryId)
     ? categoryId.filter(Boolean)

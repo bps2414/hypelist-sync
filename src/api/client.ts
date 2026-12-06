@@ -126,11 +126,25 @@ export interface VisualUpdateResult {
   warning?: string;
 }
 
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
+type Method = "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
 
 const MAX_SEARCH_CACHE = 250;
 const MAX_RETRY_AFTER_MS = 60_000;
 const DEFAULT_COOLDOWN_MS = 5 * 60_000;
+
+/** Maps spec layout values to Hypelist's real `settings.view` strings (e.g. "tier" -> "tiers"). */
+export function toHypelistView(layout: ListVisuals["layout"]): string {
+  switch (layout) {
+    case "tier":
+      return "tiers";
+    case "grid":
+      return "grid";
+    case "shelf":
+      return "shelf";
+    default:
+      return "list";
+  }
+}
 
 export function buildRichListFields(
   visuals: ListVisuals | undefined,
@@ -146,15 +160,26 @@ export function buildRichListFields(
     extra[shape.descriptionKey] = visuals.description.trim();
     hasVisuals = true;
   }
-  if (visuals.coverImage?.trim()) {
-    cover[shape.coverImageKey] = visuals.coverImage.trim();
+
+  const coverUrl = visuals.coverImage?.trim();
+  const bannerUrl = visuals.bannerImage?.trim();
+  // On Hypelist, `cover.image` renders both the top banner header and the sidebar cover.
+  // If no separate banner slot exists on the API, prefer an explicit bannerImage when coverImage isn't set.
+  const primaryImage = coverUrl || bannerUrl;
+  if (primaryImage) {
+    cover[shape.coverImageKey] = primaryImage;
     hasVisuals = true;
   }
+
   if (visuals.color?.trim()) {
-    cover[shape.coverColorKey] = visuals.color.trim();
+    if (shape.coverColorKey) {
+      cover[shape.coverColorKey] = visuals.color.trim();
+    } else if (shape.topLevelColorKey) {
+      extra[shape.topLevelColorKey] = visuals.color.trim();
+    }
     hasVisuals = true;
   }
-  if (visuals.emoji?.trim()) {
+  if (visuals.emoji?.trim() && shape.coverEmojiKey) {
     cover[shape.coverEmojiKey] = visuals.emoji.trim();
     hasVisuals = true;
   }
@@ -162,11 +187,35 @@ export function buildRichListFields(
     cover.style = visuals.style.trim();
     hasVisuals = true;
   }
-  if (visuals.bannerImage?.trim()) {
+
+  if (bannerUrl) {
     if (shape.coverBannerKey) {
-      cover[shape.coverBannerKey] = visuals.bannerImage.trim();
+      cover[shape.coverBannerKey] = bannerUrl;
+      hasVisuals = true;
+    } else if (shape.topLevelBannerKey) {
+      if (shape.bannerIsObject) {
+        extra[shape.topLevelBannerKey] = { [shape.bannerImageKey ?? "image"]: bannerUrl };
+      } else {
+        extra[shape.topLevelBannerKey] = bannerUrl;
+      }
+      hasVisuals = true;
+    } else if (!coverUrl) {
+      cover[shape.coverImageKey] = bannerUrl;
+      hasVisuals = true;
+    }
+  }
+
+  const wantsLayout = Boolean(visuals.layout && visuals.layout !== "list");
+  const wantsRanked = Boolean(visuals.ranked || visuals.layout === "ranked");
+  if (wantsLayout || wantsRanked) {
+    if (shape.usesSettingsView) {
+      extra.settings = {
+        view: toHypelistView(visuals.layout),
+        sort: wantsRanked ? "rank" : "categories",
+      };
     } else {
-      extra[shape.topLevelBannerKey] = visuals.bannerImage.trim();
+      if (wantsLayout && shape.layoutKey) extra[shape.layoutKey] = visuals.layout;
+      if (wantsRanked) extra[shape.rankedKey ?? "isRanked"] = true;
     }
     hasVisuals = true;
   }
@@ -298,13 +347,45 @@ export class HypelistClient {
       const data = await this.request("POST", "/hypelists", richBody, signal);
       return this.#parse(CreatedListSchema, data);
     } catch (error) {
-      // Graceful fallback: if the private API rejects extra visual/description fields with 400/422,
-      // create the list with the minimal verified payload so the user's sync never breaks.
+      // Graceful 2-stage fallback on 400/422:
+      // 1) Try clean cover + description (dropping optional settings/dominantColor if rejected)
+      // 2) Fall back to minimal verified payload so the user's sync never breaks.
       if (
         hasVisuals &&
         error instanceof HypelistApiError &&
         (error.status === 400 || error.status === 422)
       ) {
+        const shape = input.visualShape ?? DEFAULT_VISUAL_SHAPE;
+        const coreExtra: Record<string, unknown> = {};
+        if (input.visuals?.description?.trim()) {
+          coreExtra[shape.descriptionKey] = input.visuals.description.trim();
+        }
+        const hasExtraKeysBeyondCore = Object.keys(extra).length > Object.keys(coreExtra).length;
+
+        if (
+          hasExtraKeysBeyondCore &&
+          (Object.keys(cover).length > 0 || Object.keys(coreExtra).length > 0)
+        ) {
+          try {
+            const coreData = await this.request(
+              "POST",
+              "/hypelists",
+              {
+                type: input.type,
+                title: input.title,
+                isPublic: input.isPublic,
+                cover,
+                collaborators: [],
+                ...coreExtra,
+              },
+              signal,
+            );
+            return this.#parse(CreatedListSchema, coreData);
+          } catch (coreErr) {
+            if (coreErr instanceof HypelistApiError && coreErr.fatal) throw coreErr;
+          }
+        }
+
         const fallbackData = await this.request(
           "POST",
           "/hypelists",
@@ -328,7 +409,27 @@ export class HypelistClient {
     }
   }
 
-  /** Best-effort update of an existing list's description, cover, banner, or visibility. */
+  /** Best-effort read of a single list's full detail object (for schema diagnostics). */
+  async listDetail(listId: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+    const candidates = [`/hypelists/hypelist/${listId}`, `/v2/hypelists/hypelist/${listId}`];
+    for (const path of candidates) {
+      try {
+        const data = await this.request("GET", path, undefined, signal);
+        if (data && typeof data === "object" && !Array.isArray(data)) {
+          return data as Record<string, unknown>;
+        }
+      } catch (error) {
+        if (error instanceof HypelistApiError && error.fatal) throw error;
+        if (error instanceof HypelistApiError && (error.status === 404 || error.status === 405)) {
+          continue;
+        }
+        throw error;
+      }
+    }
+    return null;
+  }
+
+  /** Best-effort update of an existing list's description, cover, banner, layout, or visibility. */
   async updateList(
     listId: string,
     input: {
@@ -339,7 +440,8 @@ export class HypelistClient {
     },
     signal?: AbortSignal,
   ): Promise<VisualUpdateResult> {
-    const { cover, extra, hasVisuals } = buildRichListFields(input.visuals, input.visualShape);
+    const shape = input.visualShape ?? DEFAULT_VISUAL_SHAPE;
+    const { cover, extra, hasVisuals } = buildRichListFields(input.visuals, shape);
     const body: Record<string, unknown> = { ...extra };
     if (input.title !== undefined) body.title = input.title;
     if (input.isPublic !== undefined) body.isPublic = input.isPublic;
@@ -348,21 +450,46 @@ export class HypelistClient {
       return { applied: false };
     }
 
-    const candidates = [`/hypelists/hypelist/${listId}`, `/hypelists/${listId}`];
+    // Core fallback body (cover + description only) in case Hypelist rejects extra banner/layout keys.
+    const coreBody: Record<string, unknown> = {};
+    if (input.title !== undefined) coreBody.title = input.title;
+    if (input.isPublic !== undefined) coreBody.isPublic = input.isPublic;
+    if (input.visuals?.description?.trim()) {
+      coreBody[shape.descriptionKey] = input.visuals.description.trim();
+    }
+    if (Object.keys(cover).length > 0) coreBody.cover = cover;
+    const hasCoreFallback =
+      Object.keys(coreBody).length > 0 && Object.keys(coreBody).length < Object.keys(body).length;
+
+    const candidates: { method: "PATCH" | "PUT"; path: string }[] = [
+      { method: "PATCH", path: `/hypelists/hypelist/${listId}` },
+      { method: "PUT", path: `/hypelists/hypelist/${listId}` },
+      { method: "PATCH", path: `/hypelists/${listId}` },
+    ];
     let lastWarning: string | undefined;
-    for (const path of candidates) {
+    for (const { method, path } of candidates) {
       try {
-        await this.request("PATCH", path, body, signal);
+        await this.request(method, path, body, signal);
         return { applied: true };
       } catch (error) {
         if (error instanceof HypelistApiError && error.fatal) throw error;
-        if (
-          error instanceof HypelistApiError &&
-          (error.status === 404 ||
-            error.status === 405 ||
-            error.status === 400 ||
-            error.status === 422)
-        ) {
+        if (error instanceof HypelistApiError && (error.status === 400 || error.status === 422)) {
+          lastWarning = error.message;
+          if (hasCoreFallback) {
+            try {
+              await this.request(method, path, coreBody, signal);
+              return {
+                applied: true,
+                warning:
+                  "Cover/description saved, but Hypelist rejected extra layout/color fields.",
+              };
+            } catch (fallbackErr) {
+              if (fallbackErr instanceof HypelistApiError && fallbackErr.fatal) throw fallbackErr;
+            }
+          }
+          continue;
+        }
+        if (error instanceof HypelistApiError && (error.status === 404 || error.status === 405)) {
           lastWarning = error.message;
           continue;
         }

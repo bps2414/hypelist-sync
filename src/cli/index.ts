@@ -10,7 +10,7 @@ import {
   SAFE_BATCH_ITEMS_THRESHOLD,
   SAFE_BATCH_LISTS_THRESHOLD,
 } from "../core/spec.ts";
-import { getTemplateYaml, type TemplateKey } from "../extension/i18n.ts";
+import { getTemplateYaml, TEMPLATE_KEYS, type TemplateKey } from "../extension/i18n.ts";
 
 /**
  * Offline helper. Hypelist blocks API calls that don't come from a browser,
@@ -34,6 +34,7 @@ program
         const vis = normalizeListVisuals(list);
         const badges = [
           list.public ? "public" : "private",
+          vis.layout && vis.layout !== "list" ? `layout:${vis.layout}` : null,
           vis.description ? "desc" : null,
           vis.coverMode !== "none" ? `cover:${vis.coverMode}` : null,
           vis.bannerMode !== "none" ? `banner:${vis.bannerMode}` : null,
@@ -104,12 +105,13 @@ program
 
 program
   .command("init")
-  .description("Print a starter YAML template (movies, games, books, travel, wishlist)")
+  .description(`Print a starter YAML template (${TEMPLATE_KEYS.join(", ")})`)
   .argument("[template]", "template name", "movies")
   .option("-l, --lang <locale>", "language (pt, en, es)", "en")
   .action((template: string, opts: { lang: string }) => {
-    const allowed: TemplateKey[] = ["movies", "games", "books", "travel", "wishlist"];
-    const key = allowed.includes(template as TemplateKey) ? (template as TemplateKey) : "movies";
+    const key = (TEMPLATE_KEYS as readonly string[]).includes(template)
+      ? (template as TemplateKey)
+      : "movies";
     const loc = opts.lang === "pt" || opts.lang === "es" ? opts.lang : "en";
     console.log("# yaml-language-server: $schema=./schema/hypelist-sync.schema.json");
     process.stdout.write(getTemplateYaml(key, loc));

@@ -1,10 +1,19 @@
 import { HypelistClient, type PacingProfile } from "../api/client.ts";
-import { fromApiListType, isSafeHttpUrl, LIST_TYPES, type ListType } from "../api/endpoints.ts";
+import {
+  CATALOG_LIST_TYPES,
+  CUSTOM_LIST_TYPES,
+  fromApiListType,
+  isSafeHttpUrl,
+  LIST_LAYOUTS,
+  type ListLayout,
+  type ListType,
+} from "../api/endpoints.ts";
 import {
   type Category,
   extractListVisuals,
   type ListSummary,
   type SearchHit,
+  sanitizeSchemaSnapshot,
 } from "../api/schemas.ts";
 import { type ApplyResult, applyPlan, bestGuess, type Decision } from "../core/apply.ts";
 import { exportAllLists, exportList, specToYaml } from "../core/export.ts";
@@ -34,26 +43,33 @@ import {
   MESSAGES,
   type Messages,
   SUPPORTED_LOCALES,
+  TEMPLATE_KEYS,
   type TemplateKey,
 } from "./i18n.ts";
+import { type IconName, icon } from "./icons.ts";
 import { STYLES } from "./styles.ts";
 
-const DRAFT_KEY = "hs_draft_v3";
+const DRAFT_KEY = "hs_draft_v4";
+
+export type ThemePref = "auto" | "dark" | "light";
+type BannerMode = "auto" | "same" | "custom" | "none";
 
 interface Draft {
   locale?: Locale;
+  theme: ThemePref;
   profile: PacingProfile;
   mode: "simple" | "yaml";
   listId: string;
   newTitle: string;
   newType: ListType;
+  newLayout: ListLayout;
   category: string;
   description: string;
   coverMode: "auto" | "custom" | "none";
   coverUrl: string;
+  bannerMode: BannerMode;
   bannerUrl: string;
   color: string;
-  emoji: string;
   cloneCoverListId: string;
   isPublic: boolean;
   updateExisting: boolean;
@@ -62,18 +78,20 @@ interface Draft {
 }
 
 const EMPTY_DRAFT: Draft = {
+  theme: "auto",
   profile: "safe",
   mode: "simple",
   listId: "",
   newTitle: "",
   newType: "movies",
+  newLayout: "list",
   category: "",
   description: "",
   coverMode: "auto",
   coverUrl: "",
+  bannerMode: "same",
   bannerUrl: "",
   color: "#111827",
-  emoji: "",
   cloneCoverListId: "",
   isPublic: false,
   updateExisting: false,
@@ -83,7 +101,9 @@ const EMPTY_DRAFT: Draft = {
 
 function loadDraft(): Draft {
   try {
-    const raw = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "{}") as Partial<Draft>;
+    const raw = JSON.parse(
+      localStorage.getItem(DRAFT_KEY) ?? localStorage.getItem("hs_draft_v3") ?? "{}",
+    ) as Partial<Draft>;
     const merged: Draft = { ...EMPTY_DRAFT, ...raw };
     if (!merged.yaml.trim()) {
       merged.yaml = getTemplateYaml("movies", merged.locale ?? detectLocale());
@@ -96,9 +116,8 @@ function loadDraft(): Draft {
 }
 
 /**
- * Parses lines from Simple mode:
+ * Parses lines from Simple mode (ignores ## section headers and # comments):
  * "1. Dune (2021)" -> "Dune (2021)"
- * "Dune (2021) | 4.5 | Great film" -> { title: "Dune (2021)", rating: 4.5, note: "Great film" }
  */
 export function parseLines(text: string): string[] {
   return text
@@ -107,38 +126,134 @@ export function parseLines(text: string): string[] {
     .filter((line) => line.length > 0 && !line.startsWith("#"));
 }
 
-export function parseRichLines(text: string): ItemSpec[] {
-  return parseLines(text).map((line) => {
-    if (!line.includes("|")) return line;
-    const parts = line.split("|").map((p) => p.trim());
-    const title = parts[0] ?? "";
-    if (!title) return line;
-    const item: Exclude<ItemSpec, string> = { title };
-    for (const part of parts.slice(1)) {
-      if (!part) continue;
-      if (/^[0-5](?:[.,][05])?$/.test(part) && item.rating === undefined) {
-        const val = Number(part.replace(",", "."));
-        if (val >= 0 && val <= 5) {
-          item.rating = val;
-          continue;
-        }
-      }
-      if (isSafeHttpUrl(part) && !item.link) {
-        item.link = part;
+function parseRichLine(line: string): ItemSpec {
+  if (!line.includes("|")) return line;
+  const parts = line.split("|").map((p) => p.trim());
+  const title = parts[0] ?? "";
+  if (!title) return line;
+  const item: Exclude<ItemSpec, string> = { title };
+  for (const part of parts.slice(1)) {
+    if (!part) continue;
+    if (/^[0-5](?:[.,][05])?$/.test(part) && item.rating === undefined) {
+      const val = Number(part.replace(",", "."));
+      if (val >= 0 && val <= 5) {
+        item.rating = val;
         continue;
       }
-      item.note = item.note ? `${item.note} — ${part}` : part;
     }
-    return item;
-  });
+    if (isSafeHttpUrl(part) && !item.link) {
+      item.link = part;
+      continue;
+    }
+    item.note = item.note ? `${item.note} — ${part}` : part;
+  }
+  return item;
 }
 
-function detectPageTheme(): "dark" | "light" | "" {
+export function parseRichLines(text: string): ItemSpec[] {
+  return parseLines(text).map(parseRichLine);
+}
+
+/**
+ * Parses Simple mode text supporting optional `## Section Name` headers to build
+ * multi-category lists (e.g. Tiers S/A/B/C/D or vibe sections) without writing YAML.
+ */
+export function parseSectionedLines(
+  text: string,
+  defaultCategory?: string,
+): { categories: Record<string, ItemSpec[]>; items: ItemSpec[]; total: number } {
+  const categories: Record<string, ItemSpec[]> = {};
+  const items: ItemSpec[] = [];
+  let currentSection = defaultCategory?.trim() || "";
+  let total = 0;
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (/^##+\s+/.test(trimmed)) {
+      const heading = trimmed.replace(/^##+\s+/, "").trim();
+      if (heading) currentSection = heading;
+      continue;
+    }
+    if (trimmed.startsWith("#")) continue;
+
+    const cleaned = trimmed.replace(/^(?:[-*•]|\d+[.)])\s+/, "").trim();
+    if (!cleaned) continue;
+    const spec = parseRichLine(cleaned);
+    total += 1;
+
+    if (currentSection) {
+      const bucket = categories[currentSection] ?? [];
+      bucket.push(spec);
+      categories[currentSection] = bucket;
+    } else {
+      items.push(spec);
+    }
+  }
+
+  return { categories, items, total };
+}
+
+function parseRgbLuminance(color: string): number | undefined {
+  const match = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(
+    color.trim(),
+  );
+  if (!match) return undefined;
+  const alpha = match[4] !== undefined ? Number(match[4]) : 1;
+  if (Number.isNaN(alpha) || alpha < 0.1) return undefined;
+  const r = Number(match[1]);
+  const g = Number(match[2]);
+  const b = Number(match[3]);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function detectPageTheme(): "dark" | "light" {
   const root = document.documentElement;
   const cls = `${root.className} ${document.body?.className ?? ""}`.toLowerCase();
   if (cls.includes("dark") || root.dataset.theme === "dark") return "dark";
+
+  try {
+    // Check visible rendered containers first (SPAs like hypelist.com paint dark bg inside #root/#__next/main).
+    const probePoints =
+      typeof document.elementsFromPoint === "function" &&
+      typeof window !== "undefined" &&
+      window.innerWidth > 0 &&
+      window.innerHeight > 0
+        ? document.elementsFromPoint(
+            Math.floor(window.innerWidth / 2),
+            Math.floor(window.innerHeight / 2),
+          )
+        : [];
+    const containers = [
+      ...probePoints,
+      document.querySelector("main"),
+      document.getElementById("__next"),
+      document.getElementById("root"),
+      document.body,
+      root,
+    ].filter((el): el is Element => Boolean(el));
+
+    for (const el of containers) {
+      const bg = getComputedStyle(el).backgroundColor;
+      const lum = parseRgbLuminance(bg);
+      if (lum !== undefined) return lum < 128 ? "dark" : "light";
+    }
+  } catch {
+    // Ignore computed style errors in non-DOM contexts.
+  }
+
+  if (globalThis.location?.hostname?.includes("hypelist.com")) return "dark";
   if (cls.includes("light") || root.dataset.theme === "light") return "light";
-  return "";
+  if (globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches) return "dark";
+  return "light";
+}
+
+function typeIconName(type: ListType): IconName {
+  return `type-${type}`;
+}
+
+function layoutIconName(layout: ListLayout): IconName {
+  return `layout-${layout}`;
 }
 
 export function mountPanel(): void {
@@ -173,10 +288,23 @@ export function mountPanel(): void {
   const rootWrap = h("div", { class: "root" });
   const userLabel = h("span", { class: "user" });
   const titleHeading = h("strong", {}, t().title);
+
+  const themeBtn = h("button", {
+    class: "head-pill",
+    onclick: () => {
+      const order: ThemePref[] = ["auto", "dark", "light"];
+      const idx = order.indexOf(draft.theme);
+      draft.theme = order[(idx + 1) % order.length] ?? "auto";
+      save();
+      applyTheme();
+      syncStaticLabels();
+    },
+  });
+
   const langBtn = h(
     "button",
     {
-      class: "lang-btn",
+      class: "head-pill",
       title: "Language",
       onclick: () => {
         const idx = SUPPORTED_LOCALES.indexOf(locale);
@@ -189,11 +317,13 @@ export function mountPanel(): void {
     },
     locale.toUpperCase(),
   );
+
   const closeBtn = h(
     "button",
     { class: "icon", title: t().close, onclick: () => toggle(false) },
-    "✕",
+    icon("close", 16),
   );
+
   const errorBox = h("div", { class: "alert error", role: "alert" });
   const body = h("div", { class: "body" });
   const footer = h("footer");
@@ -205,27 +335,43 @@ export function mountPanel(): void {
       "header",
       {},
       h("div", { class: "brand" }, titleHeading, userLabel),
-      h("div", { class: "head-actions" }, langBtn, closeBtn),
+      h("div", { class: "head-actions" }, themeBtn, langBtn, closeBtn),
     ),
     errorBox,
     body,
     footer,
   );
-  const launcher = h("button", { class: "launcher", onclick: () => toggle(true) }, t().launcher);
+  const launcher = h("button", { class: "launcher", onclick: () => toggle(true) });
   rootWrap.append(launcher, panel);
   shadow.append(h("style", {}, STYLES), rootWrap);
+
+  applyTheme();
+  syncStaticLabels();
 
   shadow.addEventListener("keydown", (event) => {
     if ((event as KeyboardEvent).key === "Escape" && !progress) toggle(false);
     event.stopPropagation();
   });
 
+  function applyTheme(): void {
+    const resolved = draft.theme === "auto" ? detectPageTheme() : draft.theme;
+    rootWrap.setAttribute("data-theme", resolved);
+  }
+
   function syncStaticLabels(): void {
     const m = t();
     titleHeading.textContent = m.title;
-    launcher.textContent = m.launcher;
+    launcher.replaceChildren(icon("plus", 15), document.createTextNode(m.launcher));
     closeBtn.setAttribute("title", m.close);
     langBtn.textContent = locale.toUpperCase();
+
+    const themeIcon: IconName =
+      draft.theme === "dark" ? "moon" : draft.theme === "light" ? "sun" : "monitor";
+    const themeTitle =
+      draft.theme === "dark" ? m.themeDark : draft.theme === "light" ? m.themeLight : m.themeAuto;
+    themeBtn.setAttribute("title", themeTitle);
+    themeBtn.setAttribute("aria-label", themeTitle);
+    themeBtn.replaceChildren(icon(themeIcon, 14));
   }
 
   function save(): void {
@@ -244,9 +390,7 @@ export function mountPanel(): void {
     panel.hidden = !open;
     launcher.hidden = open;
     if (!open) return;
-    const theme = detectPageTheme();
-    if (theme) rootWrap.setAttribute("data-theme", theme);
-    else rootWrap.removeAttribute("data-theme");
+    applyTheme();
 
     const user = pageUser();
     userLabel.textContent = user?.username ? `@${user.username}` : user ? "" : t().notSignedIn;
@@ -437,7 +581,12 @@ export function mountPanel(): void {
       h(
         "div",
         {},
-        h("strong", {}, m.pacingLabel),
+        h(
+          "div",
+          { class: "pacing-head" },
+          icon(draft.profile === "safe" ? "shield" : "bolt", 14),
+          h("span", {}, m.pacingLabel),
+        ),
         h(
           "p",
           { class: "hint" },
@@ -500,7 +649,13 @@ export function mountPanel(): void {
     const tabContent =
       activeTab === "simple" ? simpleForm() : activeTab === "yaml" ? yamlForm() : manageForm();
     const nodes: (Node | false)[] = [
-      cooldownSec > 0 && h("div", { class: "alert warn" }, m.cooldownActive(cooldownSec)),
+      cooldownSec > 0 &&
+        h(
+          "div",
+          { class: "alert warn" },
+          icon("shield", 15),
+          h("span", {}, m.cooldownActive(cooldownSec)),
+        ),
       tabs,
       ...tabContent,
       activeTab !== "manage" &&
@@ -552,6 +707,41 @@ export function mountPanel(): void {
       m.refreshBtn,
     );
 
+    const inspectBtn = h(
+      "button",
+      {
+        class: "chip",
+        title: m.inspectApiHint,
+        onclick: async () => {
+          if (!lists || lists.length === 0) return;
+          setError();
+          try {
+            const sample = selectedLists()[0] ?? lists[0];
+            const detail = sample ? await client.listDetail(sample.uid) : null;
+            const snapshot = sanitizeSchemaSnapshot(
+              lists as unknown as Record<string, unknown>[],
+              detail,
+            );
+            await navigator.clipboard?.writeText(JSON.stringify(snapshot, null, 2));
+            inspectBtn.replaceChildren(
+              icon("check", 13),
+              document.createTextNode(m.inspectApiCopied),
+            );
+            setTimeout(() => {
+              inspectBtn.replaceChildren(
+                icon("code", 13),
+                document.createTextNode(m.inspectApiBtn),
+              );
+            }, 2200);
+          } catch (err) {
+            setError(errorText(err));
+          }
+        },
+      },
+      icon("code", 13),
+      m.inspectApiBtn,
+    );
+
     if (lists.length === 0) {
       return [
         h("div", { class: "row start" }, refreshBtn),
@@ -589,6 +779,7 @@ export function mountPanel(): void {
         },
         selected.length > 0 ? m.backupSelectedBtn(selected.length) : m.backupAllShortBtn,
       ),
+      inspectBtn,
       refreshBtn,
     );
 
@@ -633,7 +824,15 @@ export function mountPanel(): void {
         h("span", { class: "count" }, m.selectedCount(selected.length, lists.length)),
       ),
       rows,
+      h("p", { class: "hint" }, m.inspectApiHint),
     ];
+  }
+
+  function insertSectionTemplate(snippet: string): void {
+    const trimmed = draft.lines.trim();
+    draft.lines = trimmed ? `${trimmed}\n\n${snippet}` : snippet;
+    save();
+    render();
   }
 
   function simpleForm(): Node[] {
@@ -661,13 +860,111 @@ export function mountPanel(): void {
     );
     const isNew = draft.listId === "";
     const known = categories.get(draft.listId) ?? [];
-    const lines = parseLines(draft.lines);
-    const count = h("span", { class: "count" }, lines.length ? m.titleCount(lines.length) : "");
+    const parsedLines = parseSectionedLines(draft.lines, draft.category);
+    const count = h(
+      "span",
+      { class: "count" },
+      parsedLines.total ? m.titleCount(parsedLines.total) : "",
+    );
 
     const listsWithCover = (lists ?? []).filter((l) => {
       const v = extractListVisuals(l);
-      return Boolean(v.coverImage || v.color || v.emoji || v.rawCover);
+      return Boolean(v.coverImage || v.color || v.rawCover);
     });
+
+    const typePicker = h(
+      "div",
+      { class: "field" },
+      h("label", {}, m.typeLabel),
+      h(
+        "div",
+        { class: "picker-section" },
+        h(
+          "div",
+          { class: "type-group" },
+          h("span", { class: "type-group-label" }, m.groupCatalog),
+          h(
+            "div",
+            { class: "type-grid" },
+            ...CATALOG_LIST_TYPES.map((type) =>
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: `type-pill${draft.newType === type ? " active" : ""}`,
+                  onclick: () => {
+                    draft.newType = type;
+                    save();
+                    render();
+                  },
+                },
+                icon(typeIconName(type), 14),
+                h("span", {}, m.typeLabels[type]),
+                type === "mixed" ? h("span", { class: "ultra-tag" }, "Ultra") : null,
+              ),
+            ),
+          ),
+        ),
+        h(
+          "div",
+          { class: "type-group" },
+          h("span", { class: "type-group-label" }, m.groupCustom),
+          h(
+            "div",
+            { class: "type-grid" },
+            ...CUSTOM_LIST_TYPES.map((type) =>
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: `type-pill${draft.newType === type ? " active" : ""}`,
+                  onclick: () => {
+                    draft.newType = type;
+                    save();
+                    render();
+                  },
+                },
+                icon(typeIconName(type), 14),
+                h("span", {}, m.typeLabels[type]),
+              ),
+            ),
+          ),
+        ),
+        h("p", { class: "hint" }, m.typeHints[draft.newType]),
+      ),
+    );
+
+    const layoutPicker = h(
+      "div",
+      { class: "field" },
+      h("label", {}, m.layoutLabel),
+      h(
+        "div",
+        { class: "layout-grid" },
+        ...LIST_LAYOUTS.map((layout) =>
+          h(
+            "button",
+            {
+              type: "button",
+              class: `layout-pill${draft.newLayout === layout ? " active" : ""}`,
+              title: m.layoutHints[layout],
+              onclick: () => {
+                draft.newLayout = layout;
+                save();
+                render();
+              },
+            },
+            icon(layoutIconName(layout), 16),
+            h("span", {}, m.layoutLabels[layout].split(" ")[0] ?? m.layoutLabels[layout]),
+          ),
+        ),
+      ),
+      h(
+        "p",
+        { class: "hint" },
+        `${m.layoutLabels[draft.newLayout]}: ${m.layoutHints[draft.newLayout]}`,
+      ),
+    );
 
     const visualsBox = h(
       "details",
@@ -714,27 +1011,18 @@ export function mountPanel(): void {
               h("option", { value: "none", selected: draft.coverMode === "none" }, m.coverNone),
             ),
           ),
-          h(
-            "div",
-            { class: "grid2-eq" },
-            field(
-              m.emojiLabel,
-              "hs-emoji",
-              input("hs-emoji", draft.emoji, "🎬", (v) => (draft.emoji = v)),
-            ),
-            field(
-              m.colorLabel,
-              "hs-color",
-              h("input", {
-                id: "hs-color",
-                type: "color",
-                value: draft.color || "#111827",
-                oninput: (event) => {
-                  draft.color = (event.target as HTMLInputElement).value;
-                  save();
-                },
-              }),
-            ),
+          field(
+            m.colorLabel,
+            "hs-color",
+            h("input", {
+              id: "hs-color",
+              type: "color",
+              value: draft.color || "#111827",
+              oninput: (event) => {
+                draft.color = (event.target as HTMLInputElement).value;
+                save();
+              },
+            }),
           ),
         ),
         draft.coverMode === "custom" &&
@@ -748,16 +1036,6 @@ export function mountPanel(): void {
               (v) => (draft.coverUrl = v),
             ),
           ),
-        field(
-          m.bannerLabel,
-          "hs-banner-url",
-          input(
-            "hs-banner-url",
-            draft.bannerUrl,
-            m.bannerPlaceholder,
-            (v) => (draft.bannerUrl = v),
-          ),
-        ),
         listsWithCover.length > 0 &&
           field(
             m.cloneCoverLabel,
@@ -794,6 +1072,53 @@ export function mountPanel(): void {
       ),
     );
 
+    const presets = h(
+      "div",
+      { class: "preset-row" },
+      h(
+        "button",
+        {
+          type: "button",
+          class: "preset-chip",
+          onclick: () => {
+            draft.newLayout = "tier";
+            insertSectionTemplate("## S\n\n## A\n\n## B\n\n## C\n");
+          },
+        },
+        m.presetTiersBtn,
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "preset-chip",
+          onclick: () =>
+            insertSectionTemplate(
+              locale === "pt"
+                ? "## Para ver\n\n## Favoritos\n"
+                : locale === "es"
+                  ? "## Por ver\n\n## Favoritos\n"
+                  : "## Up next\n\n## Favorites\n",
+            ),
+        },
+        m.presetStatusBtn,
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          class: "preset-chip",
+          onclick: () =>
+            insertSectionTemplate(
+              locale === "pt"
+                ? "## Vibe 1\n\n## Vibe 2\n\n## Vibe 3\n"
+                : "## Mood 1\n\n## Mood 2\n\n## Mood 3\n",
+            ),
+        },
+        m.presetVibesBtn,
+      ),
+    );
+
     return [
       field(
         m.listLabel,
@@ -802,32 +1127,13 @@ export function mountPanel(): void {
         !lists ? h("span", { class: "hint" }, m.loadingLists) : null,
       ),
       isNew &&
-        h(
-          "div",
-          { class: "grid2" },
-          field(
-            m.nameLabel,
-            "hs-name",
-            input("hs-name", draft.newTitle, m.namePlaceholder, (v) => (draft.newTitle = v)),
-          ),
-          field(
-            m.typeLabel,
-            "hs-type",
-            h(
-              "select",
-              {
-                id: "hs-type",
-                onchange: (event) => {
-                  draft.newType = (event.target as HTMLSelectElement).value as ListType;
-                  save();
-                },
-              },
-              ...(Object.keys(LIST_TYPES) as ListType[]).map((type) =>
-                h("option", { value: type, selected: draft.newType === type }, m.typeLabels[type]),
-              ),
-            ),
-          ),
+        field(
+          m.nameLabel,
+          "hs-name",
+          input("hs-name", draft.newTitle, m.namePlaceholder, (v) => (draft.newTitle = v)),
         ),
+      isNew && typePicker,
+      isNew && layoutPicker,
       field(
         m.categoryLabel,
         "hs-cat",
@@ -844,6 +1150,7 @@ export function mountPanel(): void {
       field(
         m.titlesLabel,
         "hs-lines",
+        presets,
         h("textarea", {
           id: "hs-lines",
           rows: 7,
@@ -853,12 +1160,13 @@ export function mountPanel(): void {
           oninput: (event) => {
             draft.lines = (event.target as HTMLTextAreaElement).value;
             save();
-            const n = parseLines(draft.lines).length;
+            const n = parseSectionedLines(draft.lines, draft.category).total;
             count.textContent = n ? m.titleCount(n) : "";
             renderFooter();
           },
         }),
         h("div", { class: "hint row" }, h("span", {}, m.titlesHint), count),
+        h("p", { class: "hint" }, m.multiSectionHint),
       ),
     ].filter((node): node is HTMLElement => Boolean(node));
   }
@@ -891,9 +1199,7 @@ export function mountPanel(): void {
         },
       },
       h("option", { value: "" }, m.templates),
-      ...(Object.keys(m.templateNames) as TemplateKey[]).map((key) =>
-        h("option", { value: key }, m.templateNames[key]),
-      ),
+      ...TEMPLATE_KEYS.map((key) => h("option", { value: key }, m.templateNames[key])),
     );
 
     const loadSelect = h(
@@ -1093,9 +1399,16 @@ export function mountPanel(): void {
         h(
           "div",
           { class: "alert warn" },
-          m.largeBatchWarn(c.adds + c.updates, current.lists.length),
+          icon("alert", 15),
+          h("span", {}, m.largeBatchWarn(c.adds + c.updates, current.lists.length)),
         ),
-      c.publicCreates > 0 && h("div", { class: "alert warn" }, m.publicListWarn(c.publicCreates)),
+      c.publicCreates > 0 &&
+        h(
+          "div",
+          { class: "alert warn" },
+          icon("alert", 15),
+          h("span", {}, m.publicListWarn(c.publicCreates)),
+        ),
       current.skippedSearches > 0 &&
         h("p", { class: "hint" }, m.skippedSearchesNote(current.skippedSearches)),
       c.checks > 0 && h("p", { class: "hint" }, m.yellowHint),
@@ -1124,25 +1437,26 @@ export function mountPanel(): void {
     });
 
     const newCategories = [...list.categories].filter(([, id]) => !id).map(([title]) => title);
-    const heroBg = list.visuals.bannerImage ?? list.visuals.coverImage;
-    const bgColor = list.visuals.color || "#1f2937";
-    const heroStyle = heroBg
-      ? `background-color:${bgColor};background-image:url("${heroBg.replace(/"/g, "")}")`
+    const activeImage = list.visuals.coverImage ?? list.visuals.bannerImage;
+    const bgColor = list.visuals.color || "#181a20";
+    const heroStyle = activeImage
+      ? `background-color:${bgColor};background-image:url("${activeImage.replace(/"/g, "")}")`
       : `background:linear-gradient(135deg, ${bgColor} 0%, #0f172a 100%)`;
 
     const coverEl =
-      list.visuals.coverImage && isSafeHttpUrl(list.visuals.coverImage)
+      activeImage && isSafeHttpUrl(activeImage)
         ? h("img", {
             class: "hero-cover",
-            src: list.visuals.coverImage,
+            src: activeImage,
             alt: "",
             referrerpolicy: "no-referrer",
           })
-        : h(
-            "div",
-            { class: "hero-cover" },
-            list.visuals.emoji || list.title.charAt(0).toUpperCase(),
-          );
+        : h("div", { class: "hero-cover" }, list.title.charAt(0).toUpperCase() || "L");
+
+    const layoutBadge =
+      list.visuals.layout && list.visuals.layout !== "list"
+        ? h("span", { class: "badge" }, m.layoutLabels[list.visuals.layout])
+        : null;
 
     const hero = h(
       "div",
@@ -1154,12 +1468,9 @@ export function mountPanel(): void {
         h(
           "div",
           { class: "hero-top" },
-          h(
-            "span",
-            { class: "hero-title" },
-            `${list.visuals.emoji ? `${list.visuals.emoji} ` : ""}${list.title}`,
-          ),
+          h("span", { class: "hero-title" }, list.title),
           h("span", { class: "badge" }, list.action === "create" ? m.badgeNew : m.badgeExisting),
+          layoutBadge,
         ),
         list.visuals.description
           ? h("div", { class: "hero-desc" }, list.visuals.description)
@@ -1172,27 +1483,76 @@ export function mountPanel(): void {
       ),
     );
 
+    const setListImage = (url?: string) => {
+      if (url) {
+        list.visuals.coverImage = url;
+        list.visuals.bannerImage = url;
+      } else {
+        delete list.visuals.coverImage;
+        delete list.visuals.bannerImage;
+      }
+      list.updateVisuals = true;
+    };
+
     const coverPicker = h(
       "div",
       { class: "cover-picker" },
+      h(
+        "div",
+        { class: "picker-bar" },
+        h("span", { class: "slot-title" }, icon("banner", 13), m.pickTargetLabel),
+        activeImage
+          ? h(
+              "button",
+              {
+                type: "button",
+                class: "slot-clear",
+                onclick: () => {
+                  setListImage(undefined);
+                  render();
+                },
+              },
+              m.clearSlot,
+            )
+          : null,
+      ),
+      h(
+        "div",
+        { class: "cover-url-row" },
+        h("input", {
+          type: "url",
+          value: activeImage ?? "",
+          placeholder: m.coverUrlPlaceholder,
+          oninput: (event) => {
+            const val = (event.target as HTMLInputElement).value.trim();
+            if (!val) {
+              setListImage(undefined);
+              hero.style.backgroundImage = "";
+              renderFooter();
+            } else if (isSafeHttpUrl(val)) {
+              setListImage(val);
+              hero.style.backgroundImage = `url("${val.replace(/"/g, "")}")`;
+              renderFooter();
+            }
+          },
+          onchange: () => render(),
+        }),
+      ),
       list.coverCandidates.length > 0 ? h("span", { class: "hint" }, m.pickCoverHint) : null,
       list.coverCandidates.length > 0
         ? h(
             "div",
             { class: "poster-strip" },
-            ...list.coverCandidates.slice(0, 10).map((cand) => {
-              const isCover = list.visuals.coverImage === cand.image;
-              const isBanner = list.visuals.bannerImage === cand.image;
+            ...list.coverCandidates.slice(0, 14).map((cand) => {
+              const isSelected = activeImage === cand.image;
               return h(
                 "button",
                 {
-                  class: `poster-opt${isCover ? " active" : isBanner ? " banner-active" : ""}`,
-                  title: `${cand.title} — ${m.setAsCover} / Shift+Click: ${m.setAsBanner}`,
-                  onclick: (event) => {
-                    const isShift = (event as MouseEvent).shiftKey;
-                    if (isShift) list.visuals.bannerImage = cand.image;
-                    else list.visuals.coverImage = cand.image;
-                    list.updateVisuals = true;
+                  type: "button",
+                  class: `poster-opt${isSelected ? " active" : ""}`,
+                  title: cand.title,
+                  onclick: () => {
+                    setListImage(cand.image);
                     render();
                   },
                 },
@@ -1202,51 +1562,11 @@ export function mountPanel(): void {
                   loading: "lazy",
                   referrerpolicy: "no-referrer",
                 }),
-                isCover
-                  ? h("span", { class: "pin" }, m.setAsCover)
-                  : isBanner
-                    ? h("span", { class: "pin" }, m.setAsBanner)
-                    : null,
+                isSelected ? h("span", { class: "pin" }, m.setAsCover) : null,
               );
             }),
           )
         : null,
-      h(
-        "div",
-        { class: "mini-inputs" },
-        h("input", {
-          type: "url",
-          value: list.visuals.coverImage ?? "",
-          placeholder: m.customCoverPlaceholder,
-          onchange: (event) => {
-            const val = (event.target as HTMLInputElement).value.trim();
-            if (!val) {
-              delete list.visuals.coverImage;
-              render();
-            } else if (isSafeHttpUrl(val)) {
-              list.visuals.coverImage = val;
-              list.updateVisuals = true;
-              render();
-            }
-          },
-        }),
-        h("input", {
-          type: "url",
-          value: list.visuals.bannerImage ?? "",
-          placeholder: m.customBannerPlaceholder,
-          onchange: (event) => {
-            const val = (event.target as HTMLInputElement).value.trim();
-            if (!val) {
-              delete list.visuals.bannerImage;
-              render();
-            } else if (isSafeHttpUrl(val)) {
-              list.visuals.bannerImage = val;
-              list.updateVisuals = true;
-              render();
-            }
-          },
-        }),
-      ),
     );
 
     return h(
@@ -1455,19 +1775,20 @@ export function mountPanel(): void {
   }
 
   function itemExtras(item: PlannedItem["item"]): HTMLElement | null {
+    const m = t();
     const parts: Node[] = [];
     if (item.rating !== undefined) {
-      parts.push(h("span", { class: "star" }, `★ ${item.rating}`));
+      parts.push(h("span", { class: "star" }, icon("star", 12), String(item.rating)));
     }
     if (item.note) {
       const clipped = item.note.length > 60 ? `${item.note.slice(0, 60)}…` : item.note;
       parts.push(h("span", {}, `“${clipped}”`));
     }
     if (item.link) {
-      parts.push(h("span", {}, "🔗 link"));
+      parts.push(h("span", { class: "extra-pill" }, icon("link", 12), m.linkBadge));
     }
     if (item.image) {
-      parts.push(h("span", {}, "🖼️ cover"));
+      parts.push(h("span", { class: "extra-pill" }, icon("image", 12), m.coverBadge));
     }
     return parts.length > 0 ? h("div", { class: "extras" }, ...parts) : null;
   }
@@ -1505,10 +1826,12 @@ export function mountPanel(): void {
       h(
         "div",
         { class: `done ${tone}` },
-        h("div", { class: "big" }, stopped ? "🛡️" : failed ? "!" : "✓"),
+        h("div", { class: "big" }, icon(stopped ? "shield" : failed ? "alert" : "check", 24)),
         h("strong", {}, stopped ? m.doneStopped : failed || hasWarnings ? m.doneWarn : m.doneOk),
       ),
-      ...(stopped ? [h("div", { class: "alert warn" }, stopped.message)] : []),
+      ...(stopped
+        ? [h("div", { class: "alert warn" }, icon("shield", 15), h("span", {}, stopped.message))]
+        : []),
       ...results.map((r) =>
         h(
           "section",
@@ -1518,7 +1841,12 @@ export function mountPanel(): void {
             { class: "card-head" },
             h("span", { class: "title" }, r.title),
             r.url
-              ? h("a", { href: r.url, class: "open", rel: "noopener noreferrer" }, m.openLink)
+              ? h(
+                  "a",
+                  { href: r.url, class: "open", rel: "noopener noreferrer" },
+                  m.openLink,
+                  icon("external", 13),
+                )
               : null,
           ),
           h(
@@ -1554,14 +1882,23 @@ export function mountPanel(): void {
       h(
         "div",
         { class: `done ${tone}` },
-        h("div", { class: "big" }, res.stopped ? "🛡️" : failed ? "!" : "✓"),
+        h("div", { class: "big" }, icon(res.stopped ? "shield" : failed ? "alert" : "check", 24)),
         h(
           "strong",
           {},
           res.stopped ? m.doneStopped : failed ? m.doneWarn : m.deleteDoneTitle(res.deleted.length),
         ),
       ),
-      ...(res.stopped ? [h("div", { class: "alert warn" }, res.stopped.message)] : []),
+      ...(res.stopped
+        ? [
+            h(
+              "div",
+              { class: "alert warn" },
+              icon("shield", 15),
+              h("span", {}, res.stopped.message),
+            ),
+          ]
+        : []),
       h(
         "section",
         { class: "card" },
@@ -1588,8 +1925,8 @@ export function mountPanel(): void {
   function buildSpec(): Spec {
     const m = t();
     if (draft.mode === "yaml") return parseSpecYaml(draft.yaml);
-    const items = parseRichLines(draft.lines);
-    if (items.length === 0) throw new Error(m.errAddOneTitle);
+    const parsed = parseSectionedLines(draft.lines, draft.category);
+    if (parsed.total === 0) throw new Error(m.errAddOneTitle);
     let title: string;
     let type: ListType;
     if (draft.listId) {
@@ -1603,7 +1940,6 @@ export function mountPanel(): void {
       type = draft.newType;
     }
 
-    const category = draft.category.trim();
     const coverImg =
       draft.coverMode === "auto"
         ? "auto"
@@ -1616,13 +1952,14 @@ export function mountPanel(): void {
     const listObj: Record<string, unknown> = {
       title,
       type,
+      ...(!draft.listId && draft.newLayout !== "list" ? { layout: draft.newLayout } : {}),
+      ...(!draft.listId && draft.newLayout === "ranked" ? { ranked: true } : {}),
       public: draft.isPublic,
       ...(draft.description.trim() ? { description: draft.description.trim() } : {}),
       ...(coverImg ? { cover: coverImg } : {}),
-      ...(draft.bannerUrl.trim() ? { banner: draft.bannerUrl.trim() } : {}),
       ...(draft.color.trim() ? { color: draft.color.trim() } : {}),
-      ...(draft.emoji.trim() ? { emoji: draft.emoji.trim() } : {}),
-      ...(category ? { categories: { [category]: items } } : { items }),
+      ...(Object.keys(parsed.categories).length > 0 ? { categories: parsed.categories } : {}),
+      ...(parsed.items.length > 0 ? { items: parsed.items } : {}),
     };
     return parseSpec({ lists: [listObj] });
   }
@@ -1630,7 +1967,7 @@ export function mountPanel(): void {
   function canReview(): boolean {
     if (draft.mode === "yaml") return draft.yaml.trim().length > 0;
     return (
-      parseLines(draft.lines).length > 0 &&
+      parseSectionedLines(draft.lines, draft.category).total > 0 &&
       (draft.listId !== "" || draft.newTitle.trim().length > 0)
     );
   }
@@ -1772,7 +2109,6 @@ export function mountPanel(): void {
         },
       });
 
-      // If user chose to clone cover template from an existing list in Simple mode, attach rawCover.
       if (draft.mode === "simple" && draft.cloneCoverListId && lists) {
         const src = lists.find((l) => l.uid === draft.cloneCoverListId);
         const srcVisuals = src ? extractListVisuals(src) : undefined;

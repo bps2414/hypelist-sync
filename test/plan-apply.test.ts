@@ -113,6 +113,142 @@ lists:
     expect(postCount).toBe(2);
   });
 
+  it("follows up with PATCH when POST /hypelists returns without persisting banner/cover", async () => {
+    const requests: { method: string; url: string; body?: unknown }[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = String(init?.method ?? "GET");
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      requests.push({ method, url, body });
+
+      if (url.includes("/v2/hypelists/hypelists/")) return jsonResponse({ data: [] });
+      if (url.includes("/hypelist-items/source/search")) {
+        return jsonResponse({
+          data: [
+            {
+              similarityKey: "sp1",
+              origin: "spotify",
+              title: "Joji",
+              subtitle: "Pop",
+              image: "https://i.scdn.co/image/joji.jpg",
+              type: "Music",
+            },
+          ],
+        });
+      }
+      if (method === "POST" && url.endsWith("/hypelists")) {
+        // Simulates Hypelist ignoring cover/banner on initial POST creation.
+        return jsonResponse({
+          data: { id: "new-music-1", title: "Artistas", type: "Music", isPublic: false },
+        });
+      }
+      if (method === "PATCH" && url.includes("/hypelists/hypelist/new-music-1")) {
+        return jsonResponse({ data: { id: "new-music-1" } });
+      }
+      return jsonResponse({ data: [] });
+    });
+
+    const client = new HypelistClient(
+      { get: async () => ({ token: "tok", uid: "u1" }) },
+      { minIntervalMs: 0, fetchImpl: fetchMock },
+    );
+
+    const spec = parseSpecYaml(`
+lists:
+  - title: Artistas
+    type: music
+    layout: grid
+    cover: auto
+    banner: same
+    items: [Joji]
+`);
+    const plan = await buildPlan(client, spec);
+    expect(plan.lists[0]?.visuals.coverImage).toBe("https://i.scdn.co/image/joji.jpg");
+    expect(plan.lists[0]?.visuals.bannerImage).toBe("https://i.scdn.co/image/joji.jpg");
+
+    const results = await applyPlan(client, plan);
+    expect(results[0]?.visualsUpdated).toBe(true);
+    const patchCall = requests.find(
+      (r) => r.method === "PATCH" && r.url.includes("/hypelists/hypelist/new-music-1"),
+    );
+    expect(patchCall).toBeDefined();
+    expect(patchCall?.body).toMatchObject({
+      settings: { view: "grid", sort: "categories" },
+      cover: { image: "https://i.scdn.co/image/joji.jpg" },
+    });
+  });
+
+  it("sends settings.view='tiers' and auto-infers item.tier from section headers for Tier Lists", async () => {
+    const requests: { method: string; url: string; body?: unknown }[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = String(init?.method ?? "GET");
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      requests.push({ method, url, body });
+
+      if (url.includes("/v2/hypelists/hypelists/")) return jsonResponse({ data: [] });
+      if (url.includes("/hypelists/categoryAll/")) return jsonResponse({ data: [] });
+      if (url.includes("/hypelist-items/source/search")) {
+        return jsonResponse({
+          data: [
+            {
+              similarityKey: "123",
+              origin: "tmdb",
+              title: "Interstellar",
+              subtitle: "2014",
+              image: "https://image.tmdb.org/t/p/original/interstellar.jpg",
+              type: "Movies",
+              itemType: "movie",
+            },
+          ],
+        });
+      }
+      if (method === "POST" && url.endsWith("/hypelists")) {
+        return jsonResponse({
+          data: {
+            id: "tier-1",
+            title: "Movies Tier List",
+            type: "Movies",
+            cover: { image: "https://image.tmdb.org/t/p/original/interstellar.jpg" },
+          },
+        });
+      }
+      return jsonResponse({ data: [] });
+    });
+
+    const client = new HypelistClient(
+      { get: async () => ({ token: "tok", uid: "u1" }) },
+      { minIntervalMs: 0, fetchImpl: fetchMock },
+    );
+
+    const spec = parseSpecYaml(`
+lists:
+  - title: Movies Tier List
+    type: movies
+    layout: tier
+    cover: auto
+    categories:
+      S - Masterpiece:
+        - Interstellar (2014)
+`);
+    const plan = await buildPlan(client, spec);
+    await applyPlan(client, plan);
+
+    const createReq = requests.find((r) => r.method === "POST" && r.url.endsWith("/hypelists"));
+    expect(createReq?.body).toMatchObject({
+      settings: { view: "tiers", sort: "categories" },
+      cover: { image: "https://image.tmdb.org/t/p/original/interstellar.jpg" },
+    });
+
+    const itemReq = requests.find(
+      (r) => r.method === "POST" && r.url.includes("/v2/hypelist-items/tier-1"),
+    );
+    expect(itemReq?.body).toMatchObject({
+      title: "Interstellar",
+      tier: "S",
+    });
+  });
+
   it("round-trips description, cover, banner, and custom item image on exportList", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
       jsonResponse({

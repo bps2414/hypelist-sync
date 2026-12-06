@@ -32,6 +32,15 @@
             ],
             "description": "List type. movies, tv, books, music, games and places are matched against the catalog."
           },
+          "layout": {
+            "type": "string",
+            "enum": ["list", "ranked", "tier", "grid", "shelf"],
+            "description": "Visual presentation format: list, ranked, tier, grid, or shelf."
+          },
+          "ranked": {
+            "description": "Mark list as ranked/numbered (e.g. Top 10).",
+            "type": "boolean"
+          },
           "description": {
             "description": "Optional list description / subtitle.",
             "type": "string",
@@ -83,7 +92,7 @@
             "description": "List cover: \"auto\" (uses first item poster), \"none\", an https:// URL, or { image, color, emoji }."
           },
           "banner": {
-            "description": "Optional banner image URL (https://), \"auto\", or \"none\".",
+            "description": "Optional banner image URL (https://), \"auto\", \"same\", or \"none\".",
             "type": "string",
             "minLength": 1,
             "maxLength": 2048
@@ -162,6 +171,22 @@
                         "type": "number",
                         "minimum": 0,
                         "maximum": 5
+                      },
+                      "tier": {
+                        "description": "Tier grade for Tier Lists (e.g. S, A, B, C, D, F).",
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 12
+                      },
+                      "rank": {
+                        "description": "Explicit rank position for ranked lists.",
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 1000
+                      },
+                      "done": {
+                        "description": "Checked state for checklist items.",
+                        "type": "boolean"
                       },
                       "categories": {
                         "description": "Optional extra categories for this item.",
@@ -243,6 +268,22 @@
                       "type": "number",
                       "minimum": 0,
                       "maximum": 5
+                    },
+                    "tier": {
+                      "description": "Tier grade for Tier Lists (e.g. S, A, B, C, D, F).",
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 12
+                    },
+                    "rank": {
+                      "description": "Explicit rank position for ranked lists.",
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 1000
+                    },
+                    "done": {
+                      "description": "Checked state for checklist items.",
+                      "type": "boolean"
                     },
                     "categories": {
                       "description": "Optional extra categories for this item.",

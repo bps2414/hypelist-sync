@@ -16,7 +16,7 @@ export default defineConfig([
     entry: { content: "src/extension/content.ts" },
     format: "iife",
     platform: "browser",
-    target: ["firefox128", "chrome120"],
+    target: ["firefox142", "chrome120"],
     outDir: "dist/extension",
     outputOptions: { entryFileNames: "[name].js" },
     noExternal: [/.*/],

@@ -26,15 +26,8 @@ In YAML mode, **Start from → One of my lists** turns an existing list back int
 
 ## Install
 
-Build it (Node.js 22+ and pnpm):
-
-```sh
-pnpm install
-pnpm build          # writes dist/extension/
-```
-
-- **Firefox** (128+): open `about:debugging#/runtime/this-firefox`, click _Load Temporary Add-on…_ and pick `dist/extension/manifest.json`. Temporary add-ons are removed when Firefox restarts; a permanent install needs the add-on to be signed by Mozilla (for example `web-ext sign --channel unlisted`).
-- **Chrome / Edge**: open `chrome://extensions`, enable _Developer mode_, click _Load unpacked_ and pick `dist/extension`.
+- **Firefox** (142+): open the latest [release](https://github.com/bps2414/hypelist-sync/releases/latest) and click the `.xpi` file, then confirm _Add_. It's signed by Mozilla (unlisted, so it isn't on the add-ons site) and updates itself when a new version is released.
+- **Chrome / Edge**: build it (below), open `chrome://extensions`, enable _Developer mode_, click _Load unpacked_ and pick `dist/extension`.
 
 Then open hypelist.com, sign in, and click **Bulk add** in the bottom-right corner.
 
@@ -92,7 +85,14 @@ pnpm install
 pnpm check      # typecheck + lint + tests
 pnpm build      # dist/extension (browser) and dist/cli.mjs (validator)
 pnpm schema     # regenerate the JSON Schema after changing src/core/spec.ts
+pnpm lint:ext   # web-ext lint on the built extension
 ```
+
+To try a local build in Firefox, open `about:debugging#/runtime/this-firefox`, click _Load Temporary Add-on…_ and pick `dist/extension/manifest.json` (remove the installed copy first; they share an id).
+
+### Releasing
+
+`pnpm version minor && git push --follow-tags`. The [release workflow](.github/workflows/release.yml) signs the build on addons.mozilla.org as an unlisted add-on, attaches the `.xpi` to a GitHub Release and updates [`updates.json`](updates.json), which installed copies poll through the manifest's `update_url`. It needs two repository secrets with an [AMO API key](https://addons.mozilla.org/developers/addon/api/key/): `AMO_JWT_ISSUER` and `AMO_JWT_SECRET`.
 
 Code map: `src/api` (HTTP client, endpoints, response schemas), `src/core` (spec parsing, catalog matching, plan and apply; no browser or Node APIs), `src/extension` (page session, panel UI, content script), `src/cli` (validator), `extension/manifest.json`.
 

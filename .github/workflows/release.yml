@@ -1,0 +1,62 @@
+name: Release
+
+# Push a tag like v0.2.0 (`pnpm version minor && git push --follow-tags`).
+# Signs the add-on on addons.mozilla.org (unlisted), attaches the .xpi to a GitHub Release
+# and points updates.json on main at it, so installed copies update themselves.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Tag matches package.json
+        run: |
+          VERSION=$(node -p 'require("./package.json").version')
+          test "v$VERSION" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME != v$VERSION"; exit 1; }
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - run: pnpm check
+      - run: pnpm build
+      - run: pnpm lint:ext
+
+      - name: Sign on addons.mozilla.org (unlisted)
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          git archive --format=zip -o source.zip HEAD
+          pnpm exec web-ext sign --channel unlisted --source-dir dist/extension \
+            --artifacts-dir web-ext-artifacts --upload-source-code source.zip
+          mv web-ext-artifacts/*.xpi "hypelist-sync-$VERSION.xpi"
+
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "hypelist-sync-$VERSION.xpi" --title "$GITHUB_REF_NAME" --generate-notes
+
+      - name: Point updates.json at the new version
+        run: |
+          git fetch origin main
+          git checkout main
+          node scripts/updates-json.ts "$VERSION" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/hypelist-sync-$VERSION.xpi"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add updates.json
+          git commit -m "updates.json: $VERSION"
+          git push origin main

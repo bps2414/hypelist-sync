@@ -32,7 +32,8 @@
     "format": "biome check --write .",
     "test": "vitest run",
     "schema": "node scripts/gen-schema.ts",
-    "check": "pnpm typecheck && pnpm lint && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "lint:ext": "web-ext lint --self-hosted --source-dir dist/extension"
   },
   "dependencies": {
     "commander": "^15.1.0",
@@ -45,7 +46,8 @@
     "@types/node": "^24.19.4",
     "tsdown": "^0.23.8",
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "web-ext": "^10.9.0"
   },
   "packageManager": "pnpm@12.21.0"
 }

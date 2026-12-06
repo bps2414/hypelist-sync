@@ -1,22 +1,22 @@
 {
   "name": "hypelist-sync",
   "version": "0.1.0",
-  "description": "Unofficial CLI and MCP server to create and sync Hypelist lists from a YAML file.",
+  "description": "Unofficial browser extension to create and update Hypelist lists from a YAML spec, plus an offline validator CLI.",
   "license": "MIT",
   "type": "module",
   "keywords": [
     "hypelist",
     "lists",
-    "cli",
-    "mcp",
-    "model-context-protocol",
+    "browser-extension",
+    "firefox",
+    "chrome",
     "yaml"
   ],
   "bin": {
     "hypelist-sync": "./dist/cli.mjs"
   },
   "files": [
-    "dist",
+    "dist/cli.mjs",
     "schema",
     "README.md",
     "LICENSE"
@@ -26,18 +26,15 @@
   },
   "scripts": {
     "build": "tsdown",
-    "dev": "node --experimental-strip-types src/cli/index.ts",
+    "dev": "node src/cli/index.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",
     "test": "vitest run",
-    "schema": "node --experimental-strip-types scripts/gen-schema.ts",
+    "schema": "node scripts/gen-schema.ts",
     "check": "pnpm typecheck && pnpm lint && pnpm test"
   },
   "dependencies": {
-    "@clack/prompts": "^1.9.0",
-    "@modelcontextprotocol/server": "^2.4.0",
-    "@napi-rs/keyring": "^2.1.2",
     "commander": "^15.1.0",
     "p-retry": "^9.0.0",
     "yaml": "^2.9.1",

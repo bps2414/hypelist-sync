@@ -31,7 +31,7 @@ export interface AccessToken {
   uid: string;
 }
 
-/** Anything that can hand out a valid Hypelist access token (see auth/session.ts). */
+/** Anything that can hand out a valid Hypelist access token (see extension/auth.ts). */
 export interface AuthProvider {
   get(forceRefresh?: boolean): Promise<AccessToken>;
 }

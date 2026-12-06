@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import {
@@ -137,8 +136,4 @@ export function parseSpecYaml(text: string): Spec {
     throw new SpecError(`Invalid YAML: ${(error as Error).message}`);
   }
   return parseSpec(data);
-}
-
-export async function loadSpecFile(path: string): Promise<Spec> {
-  return parseSpecYaml(await readFile(path, "utf8"));
 }

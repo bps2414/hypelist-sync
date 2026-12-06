@@ -1,27 +1,36 @@
 #!/usr/bin/env node
+import { readFile } from "node:fs/promises";
 import { Command } from "commander";
 import pkg from "../../package.json" with { type: "json" };
-import { serveMcp } from "../mcp/server.ts";
-import { registerAuthCommands } from "./commands/auth.ts";
-import { registerListCommands } from "./commands/lists.ts";
-import { registerSyncCommands } from "./commands/sync.ts";
-import { red } from "./format.ts";
+import { listItems, parseSpecYaml } from "../core/spec.ts";
 
+/**
+ * Offline helper. Hypelist blocks API calls that don't come from a browser,
+ * so syncing happens in the browser extension; this only checks spec files.
+ */
 const program = new Command()
   .name("hypelist-sync")
-  .description("Unofficial tool to create and sync Hypelist lists from a YAML file.")
+  .description("Check hypelist-sync spec files. Syncing itself runs in the browser extension.")
   .version(pkg.version);
 
-registerAuthCommands(program);
-registerListCommands(program);
-registerSyncCommands(program);
-
 program
-  .command("mcp")
-  .description("Run the MCP server over stdio (for Claude and other MCP clients)")
-  .action(() => serveMcp());
+  .command("validate")
+  .description("Validate one or more spec files and summarize them")
+  .argument("<files...>", "spec files (YAML or JSON)")
+  .action(async (files: string[]) => {
+    for (const file of files) {
+      const spec = parseSpecYaml(await readFile(file, "utf8"));
+      console.log(`${file}: ok`);
+      for (const list of spec.lists) {
+        const categories = Object.keys(list.categories ?? {}).length;
+        console.log(
+          `  ${list.title} (${list.type}): ${listItems(list).length} items, ${categories} categories`,
+        );
+      }
+    }
+  });
 
 program.parseAsync().catch((error: unknown) => {
-  console.error(red(error instanceof Error ? error.message : String(error)));
+  console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);
 });

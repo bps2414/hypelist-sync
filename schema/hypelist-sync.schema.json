@@ -4,13 +4,15 @@
   "properties": {
     "lists": {
       "minItems": 1,
+      "maxItems": 25,
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
           "title": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 120
           },
           "type": {
             "type": "string",
@@ -30,17 +32,81 @@
             ],
             "description": "List type. movies, tv, books, music, games and places are matched against the catalog."
           },
+          "description": {
+            "description": "Optional list description / subtitle.",
+            "type": "string",
+            "maxLength": 500
+          },
           "public": {
             "default": false,
             "description": "New lists are private unless this is true.",
             "type": "boolean"
+          },
+          "cover": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2048
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "image": {
+                    "description": "Cover image URL, \"auto\", or \"none\".",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048
+                  },
+                  "color": {
+                    "description": "Accent or background color (e.g. #111827).",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  },
+                  "emoji": {
+                    "description": "Optional cover emoji or icon.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 12
+                  },
+                  "style": {
+                    "description": "Optional cover theme/style name.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 40
+                  }
+                },
+                "additionalProperties": false
+              }
+            ],
+            "description": "List cover: \"auto\" (uses first item poster), \"none\", an https:// URL, or { image, color, emoji }."
+          },
+          "banner": {
+            "description": "Optional banner image URL (https://), \"auto\", or \"none\".",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "color": {
+            "description": "Optional cover accent/background color.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "emoji": {
+            "description": "Optional list emoji.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12
           },
           "categories": {
             "description": "Category name -> items. Missing categories are created.",
             "type": "object",
             "propertyNames": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "maxLength": 80
             },
             "additionalProperties": {
               "type": "array",
@@ -48,7 +114,8 @@
                 "anyOf": [
                   {
                     "type": "string",
-                    "minLength": 1
+                    "minLength": 1,
+                    "maxLength": 200
                   },
                   {
                     "type": "object",
@@ -56,7 +123,13 @@
                       "title": {
                         "type": "string",
                         "minLength": 1,
+                        "maxLength": 200,
                         "description": "Title to search for, or the text of a free-text item."
+                      },
+                      "subtitle": {
+                        "description": "Optional subtitle (useful for free-text items).",
+                        "type": "string",
+                        "maxLength": 200
                       },
                       "year": {
                         "description": "Release year, used to pick the right match.",
@@ -69,14 +142,20 @@
                         "type": "string",
                         "enum": ["movies", "tv", "books", "music", "games", "places"]
                       },
+                      "image": {
+                        "description": "Custom cover image URL (https://) for this item.",
+                        "type": "string",
+                        "maxLength": 2048
+                      },
                       "note": {
                         "description": "Your note or review.",
-                        "type": "string"
+                        "type": "string",
+                        "maxLength": 2000
                       },
                       "link": {
-                        "description": "Optional link.",
+                        "description": "Optional http(s) link.",
                         "type": "string",
-                        "format": "uri"
+                        "maxLength": 2048
                       },
                       "rating": {
                         "description": "Rating from 0 to 5 (half steps allowed).",
@@ -84,10 +163,21 @@
                         "minimum": 0,
                         "maximum": 5
                       },
+                      "categories": {
+                        "description": "Optional extra categories for this item.",
+                        "maxItems": 10,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 80
+                        }
+                      },
                       "match": {
                         "description": "\"auto\" (default) searches the catalog, \"none\" adds free text, anything else pins a catalog id.",
                         "type": "string",
-                        "minLength": 1
+                        "minLength": 1,
+                        "maxLength": 120
                       }
                     },
                     "required": ["title"],
@@ -105,7 +195,8 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "minLength": 1
+                  "minLength": 1,
+                  "maxLength": 200
                 },
                 {
                   "type": "object",
@@ -113,7 +204,13 @@
                     "title": {
                       "type": "string",
                       "minLength": 1,
+                      "maxLength": 200,
                       "description": "Title to search for, or the text of a free-text item."
+                    },
+                    "subtitle": {
+                      "description": "Optional subtitle (useful for free-text items).",
+                      "type": "string",
+                      "maxLength": 200
                     },
                     "year": {
                       "description": "Release year, used to pick the right match.",
@@ -126,14 +223,20 @@
                       "type": "string",
                       "enum": ["movies", "tv", "books", "music", "games", "places"]
                     },
+                    "image": {
+                      "description": "Custom cover image URL (https://) for this item.",
+                      "type": "string",
+                      "maxLength": 2048
+                    },
                     "note": {
                       "description": "Your note or review.",
-                      "type": "string"
+                      "type": "string",
+                      "maxLength": 2000
                     },
                     "link": {
-                      "description": "Optional link.",
+                      "description": "Optional http(s) link.",
                       "type": "string",
-                      "format": "uri"
+                      "maxLength": 2048
                     },
                     "rating": {
                       "description": "Rating from 0 to 5 (half steps allowed).",
@@ -141,10 +244,21 @@
                       "minimum": 0,
                       "maximum": 5
                     },
+                    "categories": {
+                      "description": "Optional extra categories for this item.",
+                      "maxItems": 10,
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80
+                      }
+                    },
                     "match": {
                       "description": "\"auto\" (default) searches the catalog, \"none\" adds free text, anything else pins a catalog id.",
                       "type": "string",
-                      "minLength": 1
+                      "minLength": 1,
+                      "maxLength": 120
                     }
                   },
                   "required": ["title"],

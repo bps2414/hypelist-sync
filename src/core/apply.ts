@@ -1,8 +1,9 @@
-import type { HypelistClient } from "../api/client.ts";
+import { type ApiErrorKind, HypelistApiError, type HypelistClient } from "../api/client.ts";
 import { LIST_TYPES, listUrl } from "../api/endpoints.ts";
 import type { SearchHit } from "../api/schemas.ts";
-import { buildItemPayload } from "./payload.ts";
+import { buildItemPatch, buildItemPayload } from "./payload.ts";
 import {
+  itemCategories,
   itemKeys,
   type Plan,
   type PlannedItem,
@@ -21,87 +22,192 @@ export const bestGuess: DecideFn = async ({ resolution }) => {
   return { free: true };
 };
 
+export interface StopReason {
+  kind: ApiErrorKind;
+  message: string;
+  retryAfterMs?: number;
+}
+
 export interface ApplyResult {
   title: string;
   listId: string;
   url: string;
   created: boolean;
+  visualsUpdated: boolean;
   added: string[];
+  updated: string[];
   skipped: string[];
+  warnings: string[];
   failed: { title: string; error: string }[];
+  stopped?: StopReason;
 }
 
 export async function applyPlan(
   client: HypelistClient,
   plan: Plan,
-  options: { decide?: DecideFn; onProgress?: ProgressFn } = {},
+  options: { decide?: DecideFn; onProgress?: ProgressFn; signal?: AbortSignal } = {},
 ): Promise<ApplyResult[]> {
   const decide = options.decide ?? bestGuess;
   const results: ApplyResult[] = [];
+  let fatalStop: StopReason | undefined;
 
   for (const list of plan.lists) {
+    if (fatalStop) break;
+
     const result: ApplyResult = {
       title: list.title,
-      listId: "",
-      url: "",
+      listId: list.listId ?? "",
+      url: list.listId ? listUrl(list.listId) : "",
       created: false,
+      visualsUpdated: false,
       added: [],
+      updated: [],
       skipped: [],
+      warnings: [],
       failed: [],
     };
-    let listId = list.listId;
-    if (!listId) {
-      options.onProgress?.(`Creating list "${list.title}"`);
-      listId = (
-        await client.createList({
-          title: list.title,
-          type: LIST_TYPES[list.type],
-          isPublic: list.isPublic,
-        })
-      ).id;
-      result.created = true;
-    }
-    result.listId = listId;
-    result.url = listUrl(listId);
 
-    const categoryIds = await ensureCategories(client, listId, list.categories);
-    const seen = new Set(list.existingKeys);
+    try {
+      let listId = list.listId;
+      if (!listId) {
+        options.onProgress?.(`Creating list "${list.title}"`);
+        const created = await client.createList(
+          {
+            title: list.title,
+            type: LIST_TYPES[list.type],
+            isPublic: list.isPublic,
+            visuals: list.visuals,
+            visualShape: plan.visualShape,
+          },
+          options.signal,
+        );
+        listId = created.id;
+        result.created = true;
+        if (created.visualFallbackWarning) {
+          result.warnings.push(created.visualFallbackWarning);
+        } else if (list.updateVisuals) {
+          result.visualsUpdated = true;
+        }
+      } else if (list.updateVisuals) {
+        options.onProgress?.(`Updating cover/details for "${list.title}"`);
+        const visResult = await client.updateList(
+          listId,
+          { visuals: list.visuals, visualShape: plan.visualShape },
+          options.signal,
+        );
+        result.visualsUpdated = visResult.applied;
+        if (visResult.warning) result.warnings.push(visResult.warning);
+      }
 
-    for (const planned of list.items) {
-      const { item, resolution } = planned;
-      if (planned.action === "exists") {
-        result.skipped.push(item.title);
-        continue;
+      result.listId = listId;
+      result.url = listUrl(listId);
+
+      const categoryIds = await ensureCategories(client, listId, list.categories, options.signal);
+      const seen = new Set(list.existingKeys);
+
+      for (const planned of list.items) {
+        const { item } = planned;
+
+        if (planned.action === "exists") {
+          result.skipped.push(item.title);
+          continue;
+        }
+
+        if (planned.action === "update" && planned.existingItem) {
+          const catIds = resolveItemCategoryIds(item, categoryIds);
+          const patch = buildItemPatch(item, planned.existingItem, catIds);
+          if (!patch) {
+            result.skipped.push(item.title);
+            continue;
+          }
+          try {
+            options.onProgress?.(`${list.title}: updating ${item.title}`);
+            const upd = await client.updateItem(
+              listId,
+              planned.existingItem.uid,
+              patch,
+              options.signal,
+            );
+            if (upd.applied) result.updated.push(item.title);
+            else if (upd.warning) result.warnings.push(`${item.title}: ${upd.warning}`);
+          } catch (error) {
+            if (isFatalStop(error)) {
+              fatalStop = toStopReason(error);
+              result.stopped = fatalStop;
+              break;
+            }
+            result.failed.push({ title: item.title, error: (error as Error).message });
+          }
+          continue;
+        }
+
+        const decision = await decide(planned, list);
+        if ("skip" in decision) {
+          result.skipped.push(item.title);
+          continue;
+        }
+        const hit = "use" in decision ? decision.use : undefined;
+        const keys = itemKeys(hit ? { title: hit.title, similarityKey: hit.similarityKey } : item);
+        if (keys.some((key) => seen.has(key))) {
+          result.skipped.push(item.title);
+          continue;
+        }
+        const catIds = resolveItemCategoryIds(item, categoryIds);
+        try {
+          options.onProgress?.(`${list.title}: adding ${hit?.title ?? item.title}`);
+          await client.addItem(
+            listId,
+            buildItemPayload(item, hit, list.type, catIds),
+            options.signal,
+          );
+          for (const key of keys) seen.add(key);
+          result.added.push(hit?.title ?? item.title);
+        } catch (error) {
+          // Anti-ban circuit breaker: NEVER keep hammering remaining items after 429/403/401/abort!
+          if (isFatalStop(error)) {
+            fatalStop = toStopReason(error);
+            result.stopped = fatalStop;
+            break;
+          }
+          result.failed.push({ title: item.title, error: (error as Error).message });
+        }
       }
-      const decision =
-        resolution.kind === "matched" && resolution.confident
-          ? { use: resolution.hit }
-          : resolution.kind === "free"
-            ? ({ free: true } as const)
-            : await decide(planned, list);
-      if ("skip" in decision) {
-        result.skipped.push(item.title);
-        continue;
-      }
-      const hit = "use" in decision ? decision.use : undefined;
-      const keys = itemKeys(hit ? { title: hit.title, similarityKey: hit.similarityKey } : item);
-      if (keys.some((key) => seen.has(key))) {
-        result.skipped.push(item.title);
-        continue;
-      }
-      const categoryId = item.category ? categoryIds.get(normalizeTitle(item.category)) : undefined;
-      try {
-        options.onProgress?.(`${list.title}: adding ${hit?.title ?? item.title}`);
-        await client.addItem(listId, buildItemPayload(item, hit, list.type, categoryId));
-        for (const key of keys) seen.add(key);
-        result.added.push(hit?.title ?? item.title);
-      } catch (error) {
-        result.failed.push({ title: item.title, error: (error as Error).message });
+    } catch (error) {
+      if (isFatalStop(error)) {
+        fatalStop = toStopReason(error);
+        result.stopped = fatalStop;
+      } else {
+        result.failed.push({ title: list.title, error: (error as Error).message });
       }
     }
+
     results.push(result);
   }
   return results;
+}
+
+function resolveItemCategoryIds(
+  item: PlannedItem["item"],
+  categoryIds: Map<string, string>,
+): string[] {
+  const ids: string[] = [];
+  for (const name of itemCategories(item)) {
+    const id = categoryIds.get(normalizeTitle(name));
+    if (id) ids.push(id);
+  }
+  return ids;
+}
+
+function isFatalStop(error: unknown): error is HypelistApiError {
+  return error instanceof HypelistApiError && error.fatal;
+}
+
+function toStopReason(error: HypelistApiError): StopReason {
+  return {
+    kind: error.kind,
+    message: error.message,
+    ...(error.retryAfterMs !== undefined ? { retryAfterMs: error.retryAfterMs } : {}),
+  };
 }
 
 /** Creates the missing categories and returns normalized title -> id for all of them. */
@@ -109,6 +215,7 @@ async function ensureCategories(
   client: HypelistClient,
   listId: string,
   wanted: Map<string, string | undefined>,
+  signal?: AbortSignal,
 ): Promise<Map<string, string>> {
   const ids = new Map<string, string>();
   const missing: string[] = [];
@@ -117,8 +224,8 @@ async function ensureCategories(
     else missing.push(title);
   }
   if (missing.length === 0) return ids;
-  await client.createCategories(listId, missing);
-  for (const category of await client.categories(listId)) {
+  await client.createCategories(listId, missing, signal);
+  for (const category of await client.categories(listId, signal)) {
     const key = normalizeTitle(category.title);
     if (!ids.has(key)) ids.set(key, category.id);
   }

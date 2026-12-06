@@ -39,5 +39,19 @@ export function fromApiListType(api: string): ListType {
 }
 
 export function listUrl(listId: string): string {
-  return `${WEB_BASE}/hypelist/${listId}`;
+  return `${WEB_BASE}/hypelist/${encodeURIComponent(listId)}`;
+}
+
+/** Strict URL check: only http(s) without embedded credentials. Rejects javascript:, data:, file:, etc. */
+export function isSafeHttpUrl(raw: string): boolean {
+  const value = raw.trim();
+  if (!value || value.length > 2048) return false;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    if (parsed.username || parsed.password) return false;
+    return parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
 }

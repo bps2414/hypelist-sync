@@ -2,20 +2,31 @@
 lists:
   - title: Movies to watch
     type: movies
+    description: Curated sci-fi and modern classics to watch next
+    emoji: "🎬"
+    color: "#111827"
+    cover: auto
+    banner: auto
     categories:
       To Watch:
-        - Interstellar
+        - Interstellar (2014)
         - Dune (2021)
         - title: Perfect Days
           note: Recommended by a friend
       Watched:
         - title: The Matrix
+          year: 1999
           rating: 4.5
+          note: All-time favorite
 
   - title: Weekend trip
     type: checklist
+    description: Travel prep and packing essentials
+    emoji: "✈️"
+    color: "#0f3d3e"
     items:
       - Book the hotel
       - Pack the camera
       - title: Check the train times
+        subtitle: Departure & return
         link: https://www.thetrainline.com

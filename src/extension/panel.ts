@@ -1,74 +1,104 @@
-import { HypelistClient } from "../api/client.ts";
-import { fromApiListType, LIST_TYPES, type ListType } from "../api/endpoints.ts";
-import type { Category, ListSummary, SearchHit } from "../api/schemas.ts";
+import { HypelistClient, type PacingProfile } from "../api/client.ts";
+import { fromApiListType, isSafeHttpUrl, LIST_TYPES, type ListType } from "../api/endpoints.ts";
+import {
+  type Category,
+  extractListVisuals,
+  type ListSummary,
+  type SearchHit,
+} from "../api/schemas.ts";
 import { type ApplyResult, applyPlan, bestGuess, type Decision } from "../core/apply.ts";
-import { exportList, specToYaml } from "../core/export.ts";
-import { buildPlan, type Plan, type PlannedItem, type PlannedList } from "../core/plan.ts";
-import { listItems, parseSpec, parseSpecYaml, type Spec } from "../core/spec.ts";
-import { pageAuth, pageUser } from "./auth.ts";
+import { exportAllLists, exportList, specToYaml } from "../core/export.ts";
+import {
+  buildPlan,
+  type Plan,
+  type PlannedItem,
+  type PlannedList,
+  planStats,
+} from "../core/plan.ts";
+import { searchTypeFor } from "../core/resolve.ts";
+import {
+  type ItemSpec,
+  listItems,
+  MAX_SPEC_BYTES,
+  parseSpec,
+  parseSpecYaml,
+  type Spec,
+} from "../core/spec.ts";
+import { pageAuth, pageUser, sessionCooldownStore } from "./auth.ts";
 import { h } from "./dom.ts";
+import {
+  detectLocale,
+  getTemplateYaml,
+  type Locale,
+  MESSAGES,
+  type Messages,
+  SUPPORTED_LOCALES,
+  type TemplateKey,
+} from "./i18n.ts";
 import { STYLES } from "./styles.ts";
 
-const DRAFT_KEY = "hypelist-sync:draft:v2";
-
-const TYPE_LABELS: Record<ListType, string> = {
-  movies: "Movies",
-  tv: "TV shows",
-  books: "Books",
-  music: "Music",
-  games: "Games",
-  places: "Places",
-  mixed: "Mixed (search everything)",
-  checklist: "Checklist",
-  products: "Products",
-  links: "Links",
-  fitness: "Fitness",
-  other: "Other (text only)",
-};
-
-const EXAMPLE_YAML = `lists:
-  - title: Movies to watch
-    type: movies
-    categories:
-      To Watch:
-        - Interstellar
-        - Dune (2021)          # a year picks the right one
-      Watched:
-        - { title: The Matrix, rating: 4.5, note: Rewatch soon }
-  - title: Weekend trip
-    type: checklist
-    items: [Book the hotel, Pack the camera]
-`;
+const DRAFT_KEY = "hs_draft_v3";
 
 interface Draft {
+  locale?: Locale;
+  profile: PacingProfile;
   mode: "simple" | "yaml";
   listId: string;
   newTitle: string;
   newType: ListType;
   category: string;
+  description: string;
+  coverMode: "auto" | "custom" | "none";
+  coverUrl: string;
+  bannerUrl: string;
+  color: string;
+  emoji: string;
+  cloneCoverListId: string;
+  isPublic: boolean;
+  updateExisting: boolean;
   lines: string;
   yaml: string;
 }
 
 const EMPTY_DRAFT: Draft = {
+  profile: "safe",
   mode: "simple",
   listId: "",
   newTitle: "",
   newType: "movies",
   category: "",
+  description: "",
+  coverMode: "auto",
+  coverUrl: "",
+  bannerUrl: "",
+  color: "#111827",
+  emoji: "",
+  cloneCoverListId: "",
+  isPublic: false,
+  updateExisting: false,
   lines: "",
-  yaml: EXAMPLE_YAML,
+  yaml: "",
 };
 
 function loadDraft(): Draft {
   try {
-    return { ...EMPTY_DRAFT, ...JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "{}") };
+    const raw = JSON.parse(localStorage.getItem(DRAFT_KEY) ?? "{}") as Partial<Draft>;
+    const merged: Draft = { ...EMPTY_DRAFT, ...raw };
+    if (!merged.yaml.trim()) {
+      merged.yaml = getTemplateYaml("movies", merged.locale ?? detectLocale());
+    }
+    return merged;
   } catch {
-    return { ...EMPTY_DRAFT };
+    const loc = detectLocale();
+    return { ...EMPTY_DRAFT, locale: loc, yaml: getTemplateYaml("movies", loc) };
   }
 }
 
-/** "1. Dune (2021)" / "- Dune" / "• Dune" -> "Dune (2021)"; blank lines and # comments are dropped. */
+/**
+ * Parses lines from Simple mode:
+ * "1. Dune (2021)" -> "Dune (2021)"
+ * "Dune (2021) | 4.5 | Great film" -> { title: "Dune (2021)", rating: 4.5, note: "Great film" }
+ */
 export function parseLines(text: string): string[] {
   return text
     .split(/\r?\n/)
@@ -76,48 +106,128 @@ export function parseLines(text: string): string[] {
     .filter((line) => line.length > 0 && !line.startsWith("#"));
 }
 
+export function parseRichLines(text: string): ItemSpec[] {
+  return parseLines(text).map((line) => {
+    if (!line.includes("|")) return line;
+    const parts = line.split("|").map((p) => p.trim());
+    const title = parts[0] ?? "";
+    if (!title) return line;
+    const item: Exclude<ItemSpec, string> = { title };
+    for (const part of parts.slice(1)) {
+      if (!part) continue;
+      if (/^[0-5](?:[.,][05])?$/.test(part) && item.rating === undefined) {
+        const val = Number(part.replace(",", "."));
+        if (val >= 0 && val <= 5) {
+          item.rating = val;
+          continue;
+        }
+      }
+      if (isSafeHttpUrl(part) && !item.link) {
+        item.link = part;
+        continue;
+      }
+      item.note = item.note ? `${item.note} — ${part}` : part;
+    }
+    return item;
+  });
+}
+
+function detectPageTheme(): "dark" | "light" | "" {
+  const root = document.documentElement;
+  const cls = `${root.className} ${document.body?.className ?? ""}`.toLowerCase();
+  if (cls.includes("dark") || root.dataset.theme === "dark") return "dark";
+  if (cls.includes("light") || root.dataset.theme === "light") return "light";
+  return "";
+}
+
 export function mountPanel(): void {
-  const host = h("div", { id: "hypelist-sync" });
-  const shadow = host.attachShadow({ mode: "open" });
+  const host = document.createElement("div");
+  const shadow = host.attachShadow({ mode: "closed" });
   document.documentElement.append(host);
 
-  const client = new HypelistClient(pageAuth);
   const draft = loadDraft();
+  let locale: Locale = draft.locale ?? detectLocale();
+  const t = (): Messages => MESSAGES[locale];
+
+  const client = new HypelistClient(pageAuth, {
+    profile: draft.profile,
+    cooldownStore: sessionCooldownStore,
+  });
+
   let view: "compose" | "review" | "done" = "compose";
   let lists: ListSummary[] | undefined;
   const categories = new Map<string, Category[]>();
   let plan: Plan | undefined;
   const decisions = new Map<PlannedItem, Decision>();
+  const expandedRows = new Set<PlannedItem>();
   let results: ApplyResult[] = [];
   let progress: { label: string; done: number; total: number } | undefined;
+  let activeAbort: AbortController | undefined;
 
+  const rootWrap = h("div", { class: "root" });
   const userLabel = h("span", { class: "user" });
+  const titleHeading = h("strong", {}, t().title);
+  const langBtn = h(
+    "button",
+    {
+      class: "lang-btn",
+      title: "Language",
+      onclick: () => {
+        const idx = SUPPORTED_LOCALES.indexOf(locale);
+        locale = SUPPORTED_LOCALES[(idx + 1) % SUPPORTED_LOCALES.length] ?? "en";
+        draft.locale = locale;
+        save();
+        syncStaticLabels();
+        render();
+      },
+    },
+    locale.toUpperCase(),
+  );
+  const closeBtn = h(
+    "button",
+    { class: "icon", title: t().close, onclick: () => toggle(false) },
+    "✕",
+  );
   const errorBox = h("div", { class: "alert error", role: "alert" });
   const body = h("div", { class: "body" });
   const footer = h("footer");
+
   const panel = h(
     "aside",
     { class: "panel", hidden: true, "aria-label": "Bulk add to Hypelist" },
     h(
       "header",
       {},
-      h("div", { class: "brand" }, h("strong", {}, "Bulk add"), userLabel),
-      h("button", { class: "icon", title: "Close (Esc)", onclick: () => toggle(false) }, "✕"),
+      h("div", { class: "brand" }, titleHeading, userLabel),
+      h("div", { class: "head-actions" }, langBtn, closeBtn),
     ),
     errorBox,
     body,
     footer,
   );
-  const launcher = h("button", { class: "launcher", onclick: () => toggle(true) }, "＋ Bulk add");
-  shadow.append(h("style", {}, STYLES), h("div", { class: "root" }, launcher, panel));
+  const launcher = h("button", { class: "launcher", onclick: () => toggle(true) }, t().launcher);
+  rootWrap.append(launcher, panel);
+  shadow.append(h("style", {}, STYLES), rootWrap);
 
   shadow.addEventListener("keydown", (event) => {
-    if ((event as KeyboardEvent).key === "Escape") toggle(false);
-    event.stopPropagation(); // keep the site's keyboard shortcuts out of our inputs
+    if ((event as KeyboardEvent).key === "Escape" && !progress) toggle(false);
+    event.stopPropagation();
   });
 
+  function syncStaticLabels(): void {
+    const m = t();
+    titleHeading.textContent = m.title;
+    launcher.textContent = m.launcher;
+    closeBtn.setAttribute("title", m.close);
+    langBtn.textContent = locale.toUpperCase();
+  }
+
   function save(): void {
-    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    } catch {
+      // Ignore quota errors.
+    }
   }
 
   function setError(text = ""): void {
@@ -128,9 +238,13 @@ export function mountPanel(): void {
     panel.hidden = !open;
     launcher.hidden = open;
     if (!open) return;
+    const theme = detectPageTheme();
+    if (theme) rootWrap.setAttribute("data-theme", theme);
+    else rootWrap.removeAttribute("data-theme");
+
     const user = pageUser();
-    userLabel.textContent = user?.username ? `@${user.username}` : user ? "" : "not signed in";
-    if (!user) setError("Sign in to Hypelist to use Bulk add.");
+    userLabel.textContent = user?.username ? `@${user.username}` : user ? "" : t().notSignedIn;
+    if (!user) setError(t().signInRequired);
     render();
     if (user && !lists) void loadLists();
   }
@@ -165,8 +279,11 @@ export function mountPanel(): void {
   }
 
   function renderFooter(): void {
+    const m = t();
     if (progress) {
-      const pct = progress.total ? Math.round((progress.done / progress.total) * 100) : 0;
+      const pct = progress.total
+        ? Math.min(100, Math.round((progress.done / progress.total) * 100))
+        : 0;
       footer.replaceChildren(
         h(
           "div",
@@ -174,30 +291,57 @@ export function mountPanel(): void {
           h("div", { class: "bar" }, h("span", { style: `width:${pct}%` })),
           h("span", { class: "label" }, progress.label),
         ),
+        h(
+          "button",
+          {
+            class: "danger",
+            disabled: activeAbort?.signal.aborted ?? false,
+            onclick: () => {
+              activeAbort?.abort();
+              if (progress) progress.label = m.cancelling;
+              renderFooter();
+            },
+          },
+          m.cancelBtn,
+        ),
       );
       return;
     }
+
+    const cooldownSec = Math.ceil(client.cooldownRemainingMs() / 1000);
     if (view === "compose") {
       footer.replaceChildren(
         h(
           "button",
-          { class: "primary", disabled: !canReview(), onclick: () => void review() },
-          "Review changes",
+          {
+            class: "primary",
+            disabled: !canReview() || cooldownSec > 0,
+            onclick: () => void review(),
+          },
+          cooldownSec > 0 ? m.cooldownActive(cooldownSec) : m.reviewBtn,
         ),
       );
     } else if (view === "review" && plan) {
-      const adds = countAdds(plan);
+      const counts = activeCounts(plan);
+      const totalChanges = counts.adds + counts.updates + counts.visualUpdates;
+      const etaSec = client.estimateDurationSeconds(0, counts.writeOps);
       footer.replaceChildren(
-        h("button", { class: "ghost", onclick: () => go("compose") }, "Back"),
+        h("button", { class: "ghost", onclick: () => go("compose") }, m.backBtn),
         h(
           "button",
-          { class: "primary", disabled: adds === 0, onclick: () => void apply() },
-          adds === 0 ? "Nothing to add" : `Add ${adds} item${adds === 1 ? "" : "s"}`,
+          {
+            class: "primary",
+            disabled: totalChanges === 0 || cooldownSec > 0,
+            onclick: () => void apply(),
+          },
+          totalChanges === 0
+            ? m.nothingToApply
+            : `${m.applyBtn(counts.adds, counts.updates, counts.visualUpdates)} · ${m.etaEstimate(etaSec)}`,
         ),
       );
     } else {
       footer.replaceChildren(
-        h("button", { class: "primary", onclick: () => startOver() }, "Add more"),
+        h("button", { class: "primary", onclick: () => startOver() }, m.addMoreBtn),
       );
     }
   }
@@ -208,7 +352,45 @@ export function mountPanel(): void {
     render();
   }
 
+  function pacingControl(): HTMLElement {
+    const m = t();
+    return h(
+      "div",
+      { class: "pacing-bar" },
+      h(
+        "div",
+        {},
+        h("strong", {}, m.pacingLabel),
+        h(
+          "p",
+          { class: "hint" },
+          draft.profile === "safe" ? m.pacingSafeHint : m.pacingModerateHint,
+        ),
+      ),
+      h(
+        "select",
+        {
+          "aria-label": m.pacingLabel,
+          onchange: (event) => {
+            draft.profile = (event.target as HTMLSelectElement).value as PacingProfile;
+            client.setProfile(draft.profile);
+            save();
+            render();
+          },
+        },
+        h("option", { value: "safe", selected: draft.profile === "safe" }, m.pacingSafe),
+        h(
+          "option",
+          { value: "moderate", selected: draft.profile === "moderate" },
+          m.pacingModerate,
+        ),
+      ),
+    );
+  }
+
   function renderCompose(): void {
+    const m = t();
+    const cooldownSec = Math.ceil(client.cooldownRemainingMs() / 1000);
     const tabs = h(
       "div",
       { class: "tabs", role: "tablist" },
@@ -225,14 +407,34 @@ export function mountPanel(): void {
               render();
             },
           },
-          mode === "simple" ? "Simple" : "YAML (advanced)",
+          mode === "simple" ? m.tabSimple : m.tabYaml,
         ),
       ),
     );
-    body.replaceChildren(tabs, ...(draft.mode === "simple" ? simpleForm() : yamlForm()));
+    const nodes: (Node | false)[] = [
+      cooldownSec > 0 && h("div", { class: "alert warn" }, m.cooldownActive(cooldownSec)),
+      tabs,
+      ...(draft.mode === "simple" ? simpleForm() : yamlForm()),
+      h(
+        "label",
+        { class: "check" },
+        h("input", {
+          type: "checkbox",
+          checked: draft.updateExisting,
+          onchange: (event) => {
+            draft.updateExisting = (event.target as HTMLInputElement).checked;
+            save();
+          },
+        }),
+        m.updateExistingLabel,
+      ),
+      pacingControl(),
+    ];
+    body.replaceChildren(...nodes.filter((n): n is Node => Boolean(n)));
   }
 
   function simpleForm(): Node[] {
+    const m = t();
     const listSelect = h(
       "select",
       {
@@ -245,47 +447,168 @@ export function mountPanel(): void {
           render();
         },
       },
-      h("option", { value: "", selected: draft.listId === "" }, "＋ New list"),
+      h("option", { value: "", selected: draft.listId === "" }, m.newListOption),
       ...(lists ?? []).map((list) =>
         h(
           "option",
           { value: list.uid, selected: draft.listId === list.uid },
-          `${list.title} · ${TYPE_LABELS[fromApiListType(list.type)]}`,
+          `${list.title} · ${m.typeLabels[fromApiListType(list.type)]}`,
         ),
       ),
     );
     const isNew = draft.listId === "";
     const known = categories.get(draft.listId) ?? [];
     const lines = parseLines(draft.lines);
-    const count = h(
-      "span",
-      { class: "count" },
-      lines.length ? `${lines.length} title${lines.length === 1 ? "" : "s"}` : "",
+    const count = h("span", { class: "count" }, lines.length ? m.titleCount(lines.length) : "");
+
+    const listsWithCover = (lists ?? []).filter((l) => {
+      const v = extractListVisuals(l);
+      return Boolean(v.coverImage || v.color || v.emoji || v.rawCover);
+    });
+
+    const visualsBox = h(
+      "details",
+      {
+        class: "box",
+        open: isNew || Boolean(draft.description || draft.coverUrl || draft.bannerUrl),
+      },
+      h("summary", {}, m.visualsSummary),
+      h(
+        "div",
+        { class: "box-body" },
+        field(
+          m.descriptionLabel,
+          "hs-desc",
+          input(
+            "hs-desc",
+            draft.description,
+            m.descriptionPlaceholder,
+            (v) => (draft.description = v),
+          ),
+        ),
+        h(
+          "div",
+          { class: "grid2" },
+          field(
+            m.coverLabel,
+            "hs-cover-mode",
+            h(
+              "select",
+              {
+                id: "hs-cover-mode",
+                onchange: (event) => {
+                  draft.coverMode = (event.target as HTMLSelectElement).value as Draft["coverMode"];
+                  save();
+                  render();
+                },
+              },
+              h("option", { value: "auto", selected: draft.coverMode === "auto" }, m.coverAuto),
+              h(
+                "option",
+                { value: "custom", selected: draft.coverMode === "custom" },
+                m.coverCustom,
+              ),
+              h("option", { value: "none", selected: draft.coverMode === "none" }, m.coverNone),
+            ),
+          ),
+          h(
+            "div",
+            { class: "grid2-eq" },
+            field(
+              m.emojiLabel,
+              "hs-emoji",
+              input("hs-emoji", draft.emoji, "🎬", (v) => (draft.emoji = v)),
+            ),
+            field(
+              m.colorLabel,
+              "hs-color",
+              h("input", {
+                id: "hs-color",
+                type: "color",
+                value: draft.color || "#111827",
+                oninput: (event) => {
+                  draft.color = (event.target as HTMLInputElement).value;
+                  save();
+                },
+              }),
+            ),
+          ),
+        ),
+        draft.coverMode === "custom" &&
+          field(
+            m.coverCustom,
+            "hs-cover-url",
+            input(
+              "hs-cover-url",
+              draft.coverUrl,
+              m.coverUrlPlaceholder,
+              (v) => (draft.coverUrl = v),
+            ),
+          ),
+        field(
+          m.bannerLabel,
+          "hs-banner-url",
+          input(
+            "hs-banner-url",
+            draft.bannerUrl,
+            m.bannerPlaceholder,
+            (v) => (draft.bannerUrl = v),
+          ),
+        ),
+        listsWithCover.length > 0 &&
+          field(
+            m.cloneCoverLabel,
+            "hs-clone",
+            h(
+              "select",
+              {
+                id: "hs-clone",
+                onchange: (event) => {
+                  draft.cloneCoverListId = (event.target as HTMLSelectElement).value;
+                  save();
+                },
+              },
+              h("option", { value: "", selected: draft.cloneCoverListId === "" }, m.cloneCoverNone),
+              ...listsWithCover.map((l) =>
+                h("option", { value: l.uid, selected: draft.cloneCoverListId === l.uid }, l.title),
+              ),
+            ),
+          ),
+        isNew &&
+          h(
+            "label",
+            { class: "check" },
+            h("input", {
+              type: "checkbox",
+              checked: draft.isPublic,
+              onchange: (event) => {
+                draft.isPublic = (event.target as HTMLInputElement).checked;
+                save();
+              },
+            }),
+            m.publicLabel,
+          ),
+      ),
     );
 
     return [
       field(
-        "List",
+        m.listLabel,
         "hs-list",
         listSelect,
-        !lists ? h("span", { class: "hint" }, "Loading your lists…") : null,
+        !lists ? h("span", { class: "hint" }, m.loadingLists) : null,
       ),
       isNew &&
         h(
           "div",
           { class: "grid2" },
           field(
-            "Name",
+            m.nameLabel,
             "hs-name",
-            input(
-              "hs-name",
-              draft.newTitle,
-              "e.g. Movies to watch",
-              (value) => (draft.newTitle = value),
-            ),
+            input("hs-name", draft.newTitle, m.namePlaceholder, (v) => (draft.newTitle = v)),
           ),
           field(
-            "Type",
+            m.typeLabel,
             "hs-type",
             h(
               "select",
@@ -297,67 +620,83 @@ export function mountPanel(): void {
                 },
               },
               ...(Object.keys(LIST_TYPES) as ListType[]).map((type) =>
-                h("option", { value: type, selected: draft.newType === type }, TYPE_LABELS[type]),
+                h("option", { value: type, selected: draft.newType === type }, m.typeLabels[type]),
               ),
             ),
           ),
         ),
       field(
-        "Category",
+        m.categoryLabel,
         "hs-cat",
         input(
           "hs-cat",
           draft.category,
-          known.length ? "Optional, pick or type" : "Optional",
-          (value) => (draft.category = value),
+          known.length ? m.categoryPlaceholderKnown : m.categoryPlaceholder,
+          (v) => (draft.category = v),
           "hs-cats",
         ),
         h("datalist", { id: "hs-cats" }, ...known.map((c) => h("option", { value: c.title }))),
       ),
+      visualsBox,
       field(
-        "Titles",
+        m.titlesLabel,
         "hs-lines",
         h("textarea", {
           id: "hs-lines",
-          rows: 9,
+          rows: 7,
           spellcheck: "false",
-          placeholder: "One per line, e.g.\nInterstellar\nDune (2021)\nThe Matrix",
+          placeholder: m.titlesPlaceholder,
           value: draft.lines,
           oninput: (event) => {
             draft.lines = (event.target as HTMLTextAreaElement).value;
             save();
             const n = parseLines(draft.lines).length;
-            count.textContent = n ? `${n} title${n === 1 ? "" : "s"}` : "";
+            count.textContent = n ? m.titleCount(n) : "";
             renderFooter();
           },
         }),
-        h(
-          "div",
-          { class: "hint row" },
-          h(
-            "span",
-            {},
-            "Add the year in parentheses to pick the right one. Titles already on the list are skipped.",
-          ),
-          count,
-        ),
+        h("div", { class: "hint row" }, h("span", {}, m.titlesHint), count),
       ),
-    ].filter((node): node is HTMLElement => !!node);
+    ].filter((node): node is HTMLElement => Boolean(node));
   }
 
   function yamlForm(): Node[] {
+    const m = t();
     const fileInput = h("input", {
       type: "file",
       accept: ".yaml,.yml,.json,.txt",
       hidden: true,
       onchange: async (event) => {
         const file = (event.target as HTMLInputElement).files?.[0];
-        if (file) setYaml(await file.text());
+        if (!file) return;
+        if (file.size > MAX_SPEC_BYTES) {
+          setError(m.errFileTooLarge);
+          return;
+        }
+        setYaml(await file.text());
       },
     });
+
+    const templateSelect = h(
+      "select",
+      {
+        "aria-label": m.templates,
+        onchange: (event) => {
+          const key = (event.target as HTMLSelectElement).value as TemplateKey | "";
+          if (!key) return;
+          setYaml(getTemplateYaml(key, locale));
+        },
+      },
+      h("option", { value: "" }, m.templates),
+      ...(Object.keys(m.templateNames) as TemplateKey[]).map((key) =>
+        h("option", { value: key }, m.templateNames[key]),
+      ),
+    );
+
     const loadSelect = h(
       "select",
       {
+        "aria-label": m.oneOfMyLists,
         onchange: async (event) => {
           const id = (event.target as HTMLSelectElement).value;
           const list = lists?.find((l) => l.uid === id);
@@ -369,22 +708,71 @@ export function mountPanel(): void {
           }
         },
       },
-      h("option", { value: "" }, "One of my lists…"),
+      h("option", { value: "" }, m.oneOfMyLists),
       ...(lists ?? []).map((list) => h("option", { value: list.uid }, list.title)),
     );
+
+    const copyPromptBtn = h(
+      "button",
+      {
+        class: "chip accent",
+        onclick: async () => {
+          await navigator.clipboard?.writeText(m.aiPrompt);
+          copyPromptBtn.textContent = m.copiedAiPrompt;
+          setTimeout(() => {
+            copyPromptBtn.textContent = m.copyAiPrompt;
+          }, 1800);
+        },
+      },
+      m.copyAiPrompt,
+    );
+
+    const copyYamlBtn = h(
+      "button",
+      {
+        class: "chip",
+        onclick: async () => {
+          await navigator.clipboard?.writeText(draft.yaml);
+          copyYamlBtn.textContent = m.copiedYaml;
+          setTimeout(() => {
+            copyYamlBtn.textContent = m.copyYaml;
+          }, 1500);
+        },
+      },
+      m.copyYaml,
+    );
+
     return [
+      h("div", { class: "row start" }, templateSelect, loadSelect),
       h(
         "div",
         { class: "row start" },
-        h("span", { class: "hint" }, "Start from"),
-        h("button", { class: "chip", onclick: () => setYaml(EXAMPLE_YAML) }, "Example"),
-        h("button", { class: "chip", onclick: () => fileInput.click() }, "File…"),
-        loadSelect,
+        copyPromptBtn,
+        h("button", { class: "chip", onclick: () => fileInput.click() }, m.fileBtn),
+        copyYamlBtn,
+        h(
+          "button",
+          {
+            class: "chip",
+            onclick: () => downloadText("hypelist-sync.yaml", draft.yaml),
+          },
+          m.downloadYaml,
+        ),
+        lists && lists.length > 0
+          ? h(
+              "button",
+              {
+                class: "chip",
+                onclick: () => void runBackupAll(),
+              },
+              m.backupAll,
+            )
+          : null,
         fileInput,
       ),
       h("textarea", {
         class: "code",
-        rows: 16,
+        rows: 15,
         spellcheck: "false",
         value: draft.yaml,
         oninput: (event) => {
@@ -393,11 +781,7 @@ export function mountPanel(): void {
           renderFooter();
         },
       }),
-      h(
-        "p",
-        { class: "hint" },
-        "Several lists at once, with categories, notes and ratings. Handy when an AI organizes your titles: ask it for this format.",
-      ),
+      h("p", { class: "hint" }, m.yamlHint),
     ];
   }
 
@@ -438,29 +822,86 @@ export function mountPanel(): void {
     });
   }
 
+  // ---------- review ----------
+
+  function activeCounts(current: Plan) {
+    const base = planStats(current);
+    let adds = 0;
+    let updates = 0;
+    let exists = 0;
+    let checks = 0;
+    let writeOps = 0;
+
+    for (const list of current.lists) {
+      if (list.action === "create") writeOps += 1;
+      else if (list.updateVisuals) writeOps += 1;
+      const missingCats = [...list.categories].filter(([, id]) => !id).length;
+      if (missingCats > 0) writeOps += 1;
+
+      for (const item of list.items) {
+        if (item.action === "exists") {
+          exists += 1;
+          continue;
+        }
+        if (item.action === "update") {
+          updates += 1;
+          writeOps += 1;
+          continue;
+        }
+        const dec = decisions.get(item);
+        if (dec && "skip" in dec) {
+          exists += 1;
+          continue;
+        }
+        adds += 1;
+        writeOps += 1;
+        if (
+          item.resolution.kind === "not_found" ||
+          (item.resolution.kind === "matched" && !item.resolution.confident)
+        ) {
+          checks += 1;
+        }
+      }
+    }
+
+    return {
+      ...base,
+      adds,
+      updates,
+      exists,
+      checks,
+      writeOps,
+    };
+  }
+
   function renderReview(current: Plan): void {
-    const items = current.lists.flatMap((list) => list.items);
-    const adds = items.filter((i) => i.action === "add").length;
-    const exists = items.length - adds;
-    const asks = decisions.size;
+    const m = t();
+    const c = activeCounts(current);
     const nodes: (HTMLElement | false)[] = [
       h(
         "div",
         { class: "stats" },
-        stat(adds, "to add", "good"),
-        stat(asks, "to check", asks ? "warn" : ""),
-        stat(exists, "already there", ""),
+        stat(c.adds, m.statToAdd, "good"),
+        stat(c.updates, m.statToUpdate, c.updates ? "info" : ""),
+        stat(c.checks, m.statToCheck, c.checks ? "warn" : ""),
+        stat(c.exists, m.statExisting, ""),
       ),
-      asks > 0 &&
+      c.isLargeBatch &&
         h(
-          "p",
-          { class: "hint" },
-          "Yellow rows had more than one possible match. Pick the right one or leave the suggestion.",
+          "div",
+          { class: "alert warn" },
+          m.largeBatchWarn(c.adds + c.updates, current.lists.length),
         ),
-      adds === 0 && h("div", { class: "alert info" }, "Everything is already on your lists."),
+      c.publicCreates > 0 && h("div", { class: "alert warn" }, m.publicListWarn(c.publicCreates)),
+      current.skippedSearches > 0 &&
+        h("p", { class: "hint" }, m.skippedSearchesNote(current.skippedSearches)),
+      c.checks > 0 && h("p", { class: "hint" }, m.yellowHint),
+      c.adds + c.updates + c.visualUpdates === 0 &&
+        h("div", { class: "alert info" }, m.allAlreadyThere),
+      pacingControl(),
     ];
     body.replaceChildren(
-      ...nodes.filter((node) => node !== false),
+      ...nodes.filter((node): node is HTMLElement => node !== false),
       ...current.lists.map((list) => listCard(list)),
     );
   }
@@ -470,43 +911,190 @@ export function mountPanel(): void {
   }
 
   function listCard(list: PlannedList): HTMLElement {
-    const toAdd = list.items.filter((i) => i.action === "add");
+    const m = t();
+    const toProcess = list.items.filter((i) => i.action === "add" || i.action === "update");
     const present = list.items.filter((i) => i.action === "exists");
-    toAdd.sort((a, b) => Number(decisions.has(b)) - Number(decisions.has(a)));
+    toProcess.sort((a, b) => {
+      const aWarn = a.action === "add" && needsReview(a);
+      const bWarn = b.action === "add" && needsReview(b);
+      return Number(bWarn) - Number(aWarn);
+    });
+
     const newCategories = [...list.categories].filter(([, id]) => !id).map(([title]) => title);
+    const heroBg = list.visuals.bannerImage ?? list.visuals.coverImage;
+    const bgColor = list.visuals.color || "#1f2937";
+    const heroStyle = heroBg
+      ? `background-color:${bgColor};background-image:url("${heroBg.replace(/"/g, "")}")`
+      : `background:linear-gradient(135deg, ${bgColor} 0%, #0f172a 100%)`;
+
+    const coverEl =
+      list.visuals.coverImage && isSafeHttpUrl(list.visuals.coverImage)
+        ? h("img", {
+            class: "hero-cover",
+            src: list.visuals.coverImage,
+            alt: "",
+            referrerpolicy: "no-referrer",
+          })
+        : h(
+            "div",
+            { class: "hero-cover" },
+            list.visuals.emoji || list.title.charAt(0).toUpperCase(),
+          );
+
+    const hero = h(
+      "div",
+      { class: "card-hero", style: heroStyle },
+      coverEl,
+      h(
+        "div",
+        { class: "hero-text" },
+        h(
+          "div",
+          { class: "hero-top" },
+          h(
+            "span",
+            { class: "hero-title" },
+            `${list.visuals.emoji ? `${list.visuals.emoji} ` : ""}${list.title}`,
+          ),
+          h("span", { class: "badge" }, list.action === "create" ? m.badgeNew : m.badgeExisting),
+        ),
+        list.visuals.description
+          ? h("div", { class: "hero-desc" }, list.visuals.description)
+          : null,
+        h(
+          "div",
+          { class: "hero-meta" },
+          `${m.typeLabels[list.type]}${list.action === "create" ? ` · ${list.isPublic ? m.publicWord : m.privateWord}` : ""}`,
+        ),
+      ),
+    );
+
+    const coverPicker = h(
+      "div",
+      { class: "cover-picker" },
+      list.coverCandidates.length > 0 ? h("span", { class: "hint" }, m.pickCoverHint) : null,
+      list.coverCandidates.length > 0
+        ? h(
+            "div",
+            { class: "poster-strip" },
+            ...list.coverCandidates.slice(0, 10).map((cand) => {
+              const isCover = list.visuals.coverImage === cand.image;
+              const isBanner = list.visuals.bannerImage === cand.image;
+              return h(
+                "button",
+                {
+                  class: `poster-opt${isCover ? " active" : isBanner ? " banner-active" : ""}`,
+                  title: `${cand.title} — ${m.setAsCover} / Shift+Click: ${m.setAsBanner}`,
+                  onclick: (event) => {
+                    const isShift = (event as MouseEvent).shiftKey;
+                    if (isShift) list.visuals.bannerImage = cand.image;
+                    else list.visuals.coverImage = cand.image;
+                    list.updateVisuals = true;
+                    render();
+                  },
+                },
+                h("img", {
+                  src: cand.image,
+                  alt: cand.title,
+                  loading: "lazy",
+                  referrerpolicy: "no-referrer",
+                }),
+                isCover
+                  ? h("span", { class: "pin" }, m.setAsCover)
+                  : isBanner
+                    ? h("span", { class: "pin" }, m.setAsBanner)
+                    : null,
+              );
+            }),
+          )
+        : null,
+      h(
+        "div",
+        { class: "mini-inputs" },
+        h("input", {
+          type: "url",
+          value: list.visuals.coverImage ?? "",
+          placeholder: m.customCoverPlaceholder,
+          onchange: (event) => {
+            const val = (event.target as HTMLInputElement).value.trim();
+            if (!val) {
+              delete list.visuals.coverImage;
+              render();
+            } else if (isSafeHttpUrl(val)) {
+              list.visuals.coverImage = val;
+              list.updateVisuals = true;
+              render();
+            }
+          },
+        }),
+        h("input", {
+          type: "url",
+          value: list.visuals.bannerImage ?? "",
+          placeholder: m.customBannerPlaceholder,
+          onchange: (event) => {
+            const val = (event.target as HTMLInputElement).value.trim();
+            if (!val) {
+              delete list.visuals.bannerImage;
+              render();
+            } else if (isSafeHttpUrl(val)) {
+              list.visuals.bannerImage = val;
+              list.updateVisuals = true;
+              render();
+            }
+          },
+        }),
+      ),
+    );
+
     return h(
       "section",
       { class: "card" },
-      h(
-        "div",
-        { class: "card-head" },
-        h("span", { class: "title" }, list.title),
-        h(
-          "span",
-          { class: `badge ${list.action}` },
-          list.action === "create" ? "New list" : "Existing",
-        ),
-        h(
-          "span",
-          { class: "meta" },
-          `${TYPE_LABELS[list.type]}${list.action === "create" ? ` · ${list.isPublic ? "public" : "private"}` : ""}`,
-        ),
-      ),
+      hero,
+      coverPicker,
       newCategories.length > 0 &&
-        h("div", { class: "meta pad" }, `New categories: ${newCategories.join(", ")}`),
-      ...toAdd.map((planned) => itemRow(planned)),
+        h("div", { class: "meta pad" }, m.newCategories(newCategories.join(", "))),
+      ...toProcess.map((planned) => itemRow(planned, list)),
       present.length > 0 &&
         h(
           "details",
           { class: "present" },
-          h("summary", {}, `${present.length} already on the list`),
+          h("summary", {}, m.alreadyOnList(present.length)),
           h("ul", {}, ...present.map((p) => h("li", {}, p.item.title))),
         ),
     );
   }
 
-  function itemRow(planned: PlannedItem): HTMLElement {
+  function needsReview(planned: PlannedItem): boolean {
+    return (
+      planned.resolution.kind === "not_found" ||
+      (planned.resolution.kind === "matched" && !planned.resolution.confident)
+    );
+  }
+
+  function itemRow(planned: PlannedItem, list: PlannedList): HTMLElement {
+    const m = t();
     const { item, resolution } = planned;
+
+    if (planned.action === "update") {
+      return h(
+        "div",
+        { class: "item upd" },
+        thumb(item.image ?? planned.existingItem?.image ?? undefined, item.title),
+        h(
+          "div",
+          { class: "info" },
+          h(
+            "div",
+            { class: "name" },
+            item.title,
+            h("span", { class: "badge update" }, m.updateMetadataBadge),
+            item.category ? h("span", { class: "tag" }, item.category) : null,
+          ),
+          itemExtras(item),
+        ),
+      );
+    }
+
     const decision = decisions.get(planned);
     const chosen: SearchHit | undefined =
       decision && "use" in decision
@@ -516,12 +1104,19 @@ export function mountPanel(): void {
           : undefined;
     const showText = decision ? !("use" in decision) : resolution.kind !== "matched";
     const category = item.category ? h("span", { class: "tag" }, item.category) : null;
+    const isExpanded = expandedRows.has(planned) || needsReview(planned);
+    const canSearch = searchTypeFor(item, list.type) !== null;
 
     let tone = "";
+    if (resolution.kind === "not_found") tone = "miss";
+    else if (resolution.kind === "matched" && !resolution.confident) tone = "ask";
+
     let detail: Node;
-    if (decision) {
-      tone = resolution.kind === "not_found" ? "miss" : "ask";
+    if (isExpanded) {
       const candidates = resolution.kind === "free" ? [] : resolution.candidates.slice(0, 8);
+      const currentDec: Decision =
+        decision ?? (resolution.kind === "matched" ? { use: resolution.hit } : { free: true });
+
       const select = h(
         "select",
         {
@@ -537,51 +1132,148 @@ export function mountPanel(): void {
                   ? { skip: true }
                   : { use: hit as SearchHit },
             );
-            row.replaceWith(itemRow(planned));
+            render();
           },
         },
         ...candidates.map((hit, index) =>
           h(
             "option",
-            { value: String(index), selected: "use" in decision && decision.use === hit },
+            { value: String(index), selected: "use" in currentDec && currentDec.use === hit },
             describe(hit),
           ),
         ),
-        h(
-          "option",
-          { value: "free", selected: "free" in decision },
-          "Add as text (no catalog match)",
-        ),
-        h("option", { value: "skip", selected: "skip" in decision }, "Don't add"),
+        h("option", { value: "free", selected: "free" in currentDec }, m.addAsText),
+        h("option", { value: "skip", selected: "skip" in currentDec }, m.dontAdd),
       );
+
+      let researchBar: HTMLElement | null = null;
+      if (canSearch) {
+        const searchInput = h("input", {
+          type: "text",
+          value: item.title,
+          placeholder: m.researchPlaceholder,
+        }) as HTMLInputElement;
+        const searchBtn = h(
+          "button",
+          {
+            onclick: async () => {
+              const q = searchInput.value.trim();
+              if (!q) return;
+              searchBtn.disabled = true;
+              searchBtn.textContent = m.searching;
+              try {
+                const stype = searchTypeFor(item, list.type);
+                const hits = await client.search(q, {
+                  ...(stype ? { type: stype } : {}),
+                  limit: 8,
+                  bypassCache: true,
+                });
+                if (hits.length > 0) {
+                  planned.resolution = {
+                    kind: "matched",
+                    hit: hits[0] as SearchHit,
+                    confident: false,
+                    candidates: hits,
+                  };
+                  decisions.set(planned, { use: hits[0] as SearchHit });
+                  for (const hit of hits) {
+                    if (
+                      hit.image &&
+                      isSafeHttpUrl(hit.image) &&
+                      !list.coverCandidates.some((c) => c.image === hit.image)
+                    ) {
+                      list.coverCandidates.push({ title: hit.title, image: hit.image.trim() });
+                    }
+                  }
+                } else {
+                  planned.resolution = { kind: "not_found", candidates: [] };
+                  decisions.set(planned, { free: true });
+                }
+                render();
+              } catch (err) {
+                setError(errorText(err));
+              } finally {
+                searchBtn.disabled = false;
+                searchBtn.textContent = m.researchBtn;
+              }
+            },
+          },
+          m.researchBtn,
+        ) as HTMLButtonElement;
+        researchBar = h("div", { class: "research" }, searchInput, searchBtn);
+      }
+
       detail = h(
         "div",
         { class: "pick" },
-        resolution.kind === "not_found" && h("span", { class: "why" }, "Not found in the catalog."),
+        resolution.kind === "not_found" && h("span", { class: "why" }, m.notFoundInCatalog),
         select,
+        researchBar,
       );
     } else {
-      detail = h("span", { class: "sub" }, chosen ? (chosen.subtitle ?? "") : "Text item");
+      detail = h(
+        "span",
+        { class: "sub" },
+        chosen ? (chosen.subtitle ?? "") : (item.subtitle ?? m.textItem),
+      );
     }
 
-    const row = h(
+    const previewImg = item.image ?? (showText ? undefined : (chosen?.image ?? undefined));
+
+    return h(
       "div",
       { class: `item ${tone}${decision && "skip" in decision ? " skipped" : ""}` },
-      thumb(showText ? undefined : chosen, item.title),
+      thumb(previewImg, item.title),
       h(
         "div",
         { class: "info" },
-        h("div", { class: "name" }, showText || !chosen ? item.title : chosen.title, category),
+        h(
+          "div",
+          { class: "name-row" },
+          h("div", { class: "name" }, showText || !chosen ? item.title : chosen.title, category),
+          !isExpanded
+            ? h(
+                "button",
+                {
+                  class: "edit-btn",
+                  onclick: () => {
+                    expandedRows.add(planned);
+                    render();
+                  },
+                },
+                m.changeMatch,
+              )
+            : null,
+        ),
         detail,
+        itemExtras(item),
       ),
     );
-    return row;
   }
 
-  function thumb(hit: SearchHit | undefined, title: string): HTMLElement {
-    const image = hit?.image?.trim();
-    if (!image)
+  function itemExtras(item: PlannedItem["item"]): HTMLElement | null {
+    const parts: Node[] = [];
+    if (item.rating !== undefined) {
+      parts.push(h("span", { class: "star" }, `★ ${item.rating}`));
+    }
+    if (item.note) {
+      const clipped = item.note.length > 60 ? `${item.note.slice(0, 60)}…` : item.note;
+      parts.push(h("span", {}, `“${clipped}”`));
+    }
+    if (item.link) {
+      parts.push(h("span", {}, "🔗 link"));
+    }
+    if (item.image) {
+      parts.push(h("span", {}, "🖼️ cover"));
+    }
+    return parts.length > 0 ? h("div", { class: "extras" }, ...parts) : null;
+  }
+
+  function thumb(imageUrl: string | undefined, title: string): HTMLElement {
+    const image = imageUrl?.trim();
+    if (!image || !isSafeHttpUrl(image)) {
       return h("div", { class: "thumb letter" }, title.trim().charAt(0).toUpperCase() || "•");
+    }
     const img = h("img", {
       class: "thumb",
       src: image,
@@ -590,20 +1282,26 @@ export function mountPanel(): void {
       referrerpolicy: "no-referrer",
     });
     img.addEventListener("error", () =>
-      img.replaceWith(h("div", { class: "thumb letter" }, title.charAt(0).toUpperCase())),
+      img.replaceWith(h("div", { class: "thumb letter" }, title.charAt(0).toUpperCase() || "•")),
     );
     return img;
   }
 
   function renderDone(): void {
+    const m = t();
+    const stopped = results.find((r) => r.stopped)?.stopped;
     const failed = results.some((r) => r.failed.length > 0);
+    const hasWarnings = results.some((r) => r.warnings.length > 0);
+    const tone = stopped ? "bad" : failed || hasWarnings ? "warn" : "";
+
     body.replaceChildren(
       h(
         "div",
-        { class: `done ${failed ? "warn" : ""}` },
-        h("div", { class: "big" }, failed ? "!" : "✓"),
-        h("strong", {}, failed ? "Done, with some errors" : "All set"),
+        { class: `done ${tone}` },
+        h("div", { class: "big" }, stopped ? "🛡️" : failed ? "!" : "✓"),
+        h("strong", {}, stopped ? m.doneStopped : failed || hasWarnings ? m.doneWarn : m.doneOk),
       ),
+      ...(stopped ? [h("div", { class: "alert warn" }, stopped.message)] : []),
       ...results.map((r) =>
         h(
           "section",
@@ -612,13 +1310,23 @@ export function mountPanel(): void {
             "div",
             { class: "card-head" },
             h("span", { class: "title" }, r.title),
-            h("a", { href: r.url, class: "open" }, "Open ↗"),
+            r.url
+              ? h("a", { href: r.url, class: "open", rel: "noopener noreferrer" }, m.openLink)
+              : null,
           ),
           h(
             "div",
             { class: "meta pad" },
-            `${r.created ? "Created · " : ""}${r.added.length} added${r.skipped.length ? ` · ${r.skipped.length} skipped` : ""}`,
+            m.summaryLine({
+              created: r.created,
+              visualsUpdated: r.visualsUpdated,
+              added: r.added.length,
+              updated: r.updated.length,
+              skipped: r.skipped.length,
+            }),
           ),
+          r.warnings.length > 0 &&
+            h("ul", { class: "warns" }, ...r.warnings.map((w) => h("li", {}, w))),
           r.failed.length > 0 &&
             h(
               "ul",
@@ -633,27 +1341,45 @@ export function mountPanel(): void {
   // ---------- actions ----------
 
   function buildSpec(): Spec {
+    const m = t();
     if (draft.mode === "yaml") return parseSpecYaml(draft.yaml);
-    const titles = parseLines(draft.lines);
-    if (titles.length === 0) throw new Error("Add at least one title.");
+    const items = parseRichLines(draft.lines);
+    if (items.length === 0) throw new Error(m.errAddOneTitle);
     let title: string;
     let type: ListType;
     if (draft.listId) {
       const list = lists?.find((l) => l.uid === draft.listId);
-      if (!list) throw new Error("That list is no longer on your account. Pick another one.");
+      if (!list) throw new Error(m.errListMissing);
       title = list.title;
       type = fromApiListType(list.type);
     } else {
       title = draft.newTitle.trim();
-      if (!title) throw new Error("Give the new list a name.");
+      if (!title) throw new Error(m.errNeedListName);
       type = draft.newType;
     }
+
     const category = draft.category.trim();
-    return parseSpec({
-      lists: [
-        { title, type, ...(category ? { categories: { [category]: titles } } : { items: titles }) },
-      ],
-    });
+    const coverImg =
+      draft.coverMode === "auto"
+        ? "auto"
+        : draft.coverMode === "custom" && draft.coverUrl.trim()
+          ? draft.coverUrl.trim()
+          : draft.coverMode === "none"
+            ? "none"
+            : undefined;
+
+    const listObj: Record<string, unknown> = {
+      title,
+      type,
+      public: draft.isPublic,
+      ...(draft.description.trim() ? { description: draft.description.trim() } : {}),
+      ...(coverImg ? { cover: coverImg } : {}),
+      ...(draft.bannerUrl.trim() ? { banner: draft.bannerUrl.trim() } : {}),
+      ...(draft.color.trim() ? { color: draft.color.trim() } : {}),
+      ...(draft.emoji.trim() ? { emoji: draft.emoji.trim() } : {}),
+      ...(category ? { categories: { [category]: items } } : { items }),
+    };
+    return parseSpec({ lists: [listObj] });
   }
 
   function canReview(): boolean {
@@ -664,7 +1390,35 @@ export function mountPanel(): void {
     );
   }
 
+  async function runBackupAll(): Promise<void> {
+    if (!lists || lists.length === 0) return;
+    setError();
+    activeAbort = new AbortController();
+    progress = { label: t().loadingAccount, done: 0, total: lists.length };
+    renderFooter();
+    try {
+      const exported = await exportAllLists(client, lists, {
+        signal: activeAbort.signal,
+        onProgress: (label) => {
+          if (!progress) return;
+          progress.done += 1;
+          progress.label = label;
+          renderFooter();
+        },
+      });
+      progress = undefined;
+      activeAbort = undefined;
+      setYaml(specToYaml(exported));
+    } catch (error) {
+      progress = undefined;
+      activeAbort = undefined;
+      setError(errorText(error));
+      renderFooter();
+    }
+  }
+
   async function review(): Promise<void> {
+    const m = t();
     setError();
     let spec: Spec;
     try {
@@ -672,29 +1426,57 @@ export function mountPanel(): void {
     } catch (error) {
       return setError(errorText(error));
     }
+
     const total = spec.lists.reduce((sum, list) => sum + listItems(list).length, 0);
-    progress = { label: "Looking up titles…", done: 0, total };
+    activeAbort = new AbortController();
+    progress = { label: m.loadingAccount, done: 0, total: Math.max(1, total) };
     renderFooter();
     try {
-      plan = await buildPlan(client, spec, (step) => {
-        if (!progress) return;
-        progress.done += 1;
-        progress.label = `Looking up ${progress.done} of ${total}: ${step.split(": ").slice(1).join(": ")}`;
-        renderFooter();
+      plan = await buildPlan(client, spec, {
+        signal: activeAbort.signal,
+        updateExisting: draft.updateExisting,
+        autoCover: draft.mode === "simple" ? draft.coverMode === "auto" : true,
+        onProgress: (step) => {
+          if (!progress) return;
+          if (step.includes(": ")) {
+            progress.done += 1;
+            const itemName = step.split(": ").slice(1).join(": ");
+            progress.label = m.lookingUp(progress.done, total, itemName);
+          } else {
+            progress.label = m.loadingAccount;
+          }
+          renderFooter();
+        },
       });
+
+      // If user chose to clone cover template from an existing list in Simple mode, attach rawCover.
+      if (draft.mode === "simple" && draft.cloneCoverListId && lists) {
+        const src = lists.find((l) => l.uid === draft.cloneCoverListId);
+        const srcVisuals = src ? extractListVisuals(src) : undefined;
+        const target = plan.lists[0];
+        if (srcVisuals?.rawCover && target) {
+          target.visuals.rawCover = { ...srcVisuals.rawCover };
+          target.updateVisuals = true;
+        }
+      }
+
       decisions.clear();
+      expandedRows.clear();
       for (const list of plan.lists) {
         for (const item of list.items) {
           if (item.action !== "add") continue;
           if (item.resolution.kind === "not_found") decisions.set(item, { free: true });
-          else if (item.resolution.kind === "matched" && !item.resolution.confident)
+          else if (item.resolution.kind === "matched" && !item.resolution.confident) {
             decisions.set(item, { use: item.resolution.hit });
+          }
         }
       }
       progress = undefined;
+      activeAbort = undefined;
       go("review");
     } catch (error) {
       progress = undefined;
+      activeAbort = undefined;
       setError(errorText(error));
       renderFooter();
     }
@@ -702,34 +1484,43 @@ export function mountPanel(): void {
 
   async function apply(): Promise<void> {
     if (!plan) return;
+    const m = t();
     const current = plan;
-    const total = countAdds(current);
-    progress = { label: "Saving…", done: 0, total };
+    const counts = activeCounts(current);
+    const total = Math.max(1, counts.adds + counts.updates);
+    activeAbort = new AbortController();
+    progress = { label: m.saving, done: 0, total };
     renderFooter();
     try {
       results = await applyPlan(client, current, {
+        signal: activeAbort.signal,
         decide: async (planned, list) => decisions.get(planned) ?? bestGuess(planned, list),
         onProgress: (step) => {
           if (!progress) return;
-          if (step.includes(": adding ")) progress.done += 1;
-          progress.label = step.includes(": adding ")
-            ? `Adding ${progress.done} of ${total}…`
-            : step;
+          if (step.includes(": adding ")) {
+            progress.done += 1;
+            progress.label = m.addingProgress(progress.done, total);
+          } else if (step.includes(": updating ")) {
+            progress.done += 1;
+            progress.label = m.updatingProgress(progress.done, total);
+          } else {
+            progress.label = step;
+          }
           renderFooter();
         },
       });
       plan = undefined;
       progress = undefined;
+      activeAbort = undefined;
       lists = undefined;
       categories.clear();
-      void loadLists();
+      if (client.cooldownRemainingMs() === 0) void loadLists();
       go("done");
     } catch (error) {
       progress = undefined;
+      activeAbort = undefined;
       plan = undefined;
-      setError(
-        `${errorText(error)} Items saved before the error were kept; review again to finish.`,
-      );
+      setError(errorText(error));
       go("compose");
     }
   }
@@ -741,15 +1532,18 @@ export function mountPanel(): void {
   }
 }
 
-function describe(hit: SearchHit): string {
-  return hit.subtitle ? `${hit.title} — ${hit.subtitle}` : hit.title;
+function downloadText(filename: string, content: string): void {
+  const blob = new Blob([content], { type: "text/yaml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function countAdds(plan: Plan): number {
-  return plan.lists.reduce(
-    (sum, list) => sum + list.items.filter((i) => i.action === "add").length,
-    0,
-  );
+function describe(hit: SearchHit): string {
+  return hit.subtitle ? `${hit.title} — ${hit.subtitle}` : hit.title;
 }
 
 function errorText(error: unknown): string {

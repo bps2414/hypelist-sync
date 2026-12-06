@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { listItems, normalizeItem, parseSpecYaml, SpecError } from "../src/core/spec.ts";
+import {
+  listItems,
+  normalizeItem,
+  normalizeListVisuals,
+  parseSpecYaml,
+  SpecError,
+} from "../src/core/spec.ts";
 
 describe("normalizeItem", () => {
   it("reads a year from the title", () => {
@@ -33,11 +39,69 @@ lists:
 `);
     const list = spec.lists[0];
     if (!list) throw new Error("expected one list");
-    expect(list?.public).toBe(false);
+    expect(list.public).toBe(false);
     expect(listItems(list).map((i) => [i.title, i.category])).toEqual([
       ["Hades", "Playing"],
       ["Celeste", undefined],
     ]);
+  });
+
+  it("parses rich visual fields (description, cover, banner, emoji, color, item image/subtitle)", () => {
+    const spec = parseSpecYaml(`
+lists:
+  - title: Cinema
+    type: movies
+    description: Sci-fi favorites
+    emoji: "🎬"
+    color: "#111827"
+    cover: auto
+    banner: https://cdn.example.com/banner.jpg
+    items:
+      - title: Custom item
+        subtitle: Director's Cut
+        image: https://cdn.example.com/poster.jpg
+        link: https://example.com
+        categories: [Sci-Fi]
+`);
+    const list = spec.lists[0];
+    if (!list) throw new Error("expected one list");
+    const visuals = normalizeListVisuals(list);
+    expect(visuals).toMatchObject({
+      description: "Sci-fi favorites",
+      emoji: "🎬",
+      color: "#111827",
+      coverMode: "auto",
+      bannerMode: "custom",
+      bannerImage: "https://cdn.example.com/banner.jpg",
+    });
+    expect(listItems(list)[0]).toMatchObject({
+      subtitle: "Director's Cut",
+      image: "https://cdn.example.com/poster.jpg",
+      categories: ["Sci-Fi"],
+    });
+  });
+
+  it("rejects dangerous URL protocols like javascript: and data:", () => {
+    expect(() =>
+      parseSpecYaml(`
+lists:
+  - title: X
+    type: links
+    items:
+      - title: Bad
+        link: javascript:alert(1)
+`),
+    ).toThrow(SpecError);
+
+    expect(() =>
+      parseSpecYaml(`
+lists:
+  - title: X
+    type: movies
+    cover: data:image/svg+xml,<svg/>
+    items: [Dune]
+`),
+    ).toThrow(SpecError);
   });
 
   it("rejects unknown list types and fields", () => {

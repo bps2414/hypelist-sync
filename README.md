@@ -30,7 +30,8 @@ lists:
   - **Safe (human) pacing by default**: randomized jitter for reads and slower writes, plus automatic natural pauses every 12 writes and live ETA preview.
   - **Circuit breaker**: honors `Retry-After`, detects `403`/Cloudflare/WAF blocks and repeated `429` responses, immediately aborts the remaining batch, and activates a protective cooldown instead of hammering the API.
   - **Smart request savings**: session search cache, pre-skipping catalog lookups for items already on the list, sequential request queue + cross-tab lock (`navigator.locks`), and cancelable runs (`AbortController`).
-- **Hardened extension**: Closed Shadow DOM (`mode: "closed"`), zero global `window` flags, strict `http(s)` URL validation (blocks `javascript:`, `data:`, `file:`), 512 KB upload/YAML cap & YAML alias-bomb limit, and zero destructive delete endpoints.
+- **Hardened extension**: Closed Shadow DOM (`mode: "closed"`), zero global `window` flags, strict `http(s)` URL validation (blocks `javascript:`, `data:`, `file:`), 512 KB upload/YAML cap & YAML alias-bomb limit, and 2-step confirmation for bulk list deletion.
+- **Manage tab**: Select lists to export a full `.yaml` backup or delete them sequentially with 2-step confirmation, cancel support, and anti-ban write pacing.
 - **Visual Review Studio**: Preview each list's banner/cover header, click any item's poster to set it as cover (or Shift+Click for banner), change or inline re-search **any** item match, and optionally update notes/ratings/covers of existing items.
 - **Multi-language & Dark Mode**: Built-in **PT-BR, EN, and ES** UI with 1-click toggle, automatic dark mode, ready-made templates, 1-click **AI Prompt** copy, and full account YAML backup.
 

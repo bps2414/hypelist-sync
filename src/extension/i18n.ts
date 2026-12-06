@@ -20,6 +20,23 @@ export interface Messages {
   sessionExpired: string;
   tabSimple: string;
   tabYaml: string;
+  tabManage: string;
+  manageHint: string;
+  selectAllBtn: string;
+  clearSelectionBtn: string;
+  refreshBtn: string;
+  selectedCount: (selected: number, total: number) => string;
+  itemsCount: (n: number) => string;
+  noListsFound: string;
+  backupSelectedBtn: (n: number) => string;
+  backupAllShortBtn: string;
+  deleteSelectedBtn: (n: number) => string;
+  confirmDeletePrompt: (n: number) => string;
+  confirmDeleteBtn: string;
+  deletingProgress: (done: number, total: number, title: string) => string;
+  deleteDoneTitle: (n: number) => string;
+  deleteDoneSummary: (deleted: number, failed: number) => string;
+  backToManageBtn: string;
   listLabel: string;
   newListOption: string;
   loadingLists: string;
@@ -143,7 +160,29 @@ const PT: Messages = {
   signInRequired: "Faça login no Hypelist para usar o Bulk add.",
   sessionExpired: "Sua sessão no Hypelist expirou. Recarregue a página e tente novamente.",
   tabSimple: "Simples",
-  tabYaml: "YAML (avançado)",
+  tabYaml: "YAML",
+  tabManage: "Gerenciar",
+  manageHint:
+    "Selecione listas para fazer backup em YAML ou apagar permanentemente (com ritmo anti-ban).",
+  selectAllBtn: "Selecionar todas",
+  clearSelectionBtn: "Limpar",
+  refreshBtn: "Atualizar",
+  selectedCount: (selected, total) =>
+    `${selected} de ${total} selecionada${total === 1 ? "" : "s"}`,
+  itemsCount: (n) => `${n} ite${n === 1 ? "m" : "ns"}`,
+  noListsFound: "Nenhuma lista encontrada na sua conta.",
+  backupSelectedBtn: (n) => `Backup (${n}) .yaml`,
+  backupAllShortBtn: "Backup todas .yaml",
+  deleteSelectedBtn: (n) =>
+    n === 0 ? "Apagar selecionadas" : `Apagar ${n} lista${n === 1 ? "" : "s"}`,
+  confirmDeletePrompt: (n) =>
+    `Apagar ${n} lista${n === 1 ? "" : "s"} permanentemente? Isso não pode ser desfeito.`,
+  confirmDeleteBtn: "Confirmar exclusão",
+  deletingProgress: (done, total, title) => `Apagando ${done} de ${total}: ${title}`,
+  deleteDoneTitle: (n) => `${n} lista${n === 1 ? "" : "s"} apagada${n === 1 ? "" : "s"}!`,
+  deleteDoneSummary: (deleted, failed) =>
+    `${deleted} apagada${deleted === 1 ? "" : "s"}${failed ? ` · ${failed} com erro` : ""}`,
+  backToManageBtn: "Voltar para Gerenciar",
   listLabel: "Lista",
   newListOption: "＋ Nova lista",
   loadingLists: "Carregando suas listas…",
@@ -325,7 +364,27 @@ const EN: Messages = {
   signInRequired: "Sign in to Hypelist to use Bulk add.",
   sessionExpired: "Your Hypelist session expired. Reload the page and try again.",
   tabSimple: "Simple",
-  tabYaml: "YAML (advanced)",
+  tabYaml: "YAML",
+  tabManage: "Manage",
+  manageHint:
+    "Select lists to export a YAML backup or delete permanently (respecting anti-ban pacing).",
+  selectAllBtn: "Select all",
+  clearSelectionBtn: "Clear",
+  refreshBtn: "Refresh",
+  selectedCount: (selected, total) => `${selected} of ${total} selected`,
+  itemsCount: (n) => `${n} item${n === 1 ? "" : "s"}`,
+  noListsFound: "No lists found on your account.",
+  backupSelectedBtn: (n) => `Backup (${n}) .yaml`,
+  backupAllShortBtn: "Backup all .yaml",
+  deleteSelectedBtn: (n) => (n === 0 ? "Delete selected" : `Delete ${n} list${n === 1 ? "" : "s"}`),
+  confirmDeletePrompt: (n) =>
+    `Delete ${n} list${n === 1 ? "" : "s"} permanently? This cannot be undone.`,
+  confirmDeleteBtn: "Confirm delete",
+  deletingProgress: (done, total, title) => `Deleting ${done} of ${total}: ${title}`,
+  deleteDoneTitle: (n) => `${n} list${n === 1 ? "" : "s"} deleted!`,
+  deleteDoneSummary: (deleted, failed) =>
+    `${deleted} deleted${failed ? ` · ${failed} failed` : ""}`,
+  backToManageBtn: "Back to Manage",
   listLabel: "List",
   newListOption: "＋ New list",
   loadingLists: "Loading your lists…",
@@ -505,7 +564,29 @@ const ES: Messages = {
   signInRequired: "Inicia sesión en Hypelist para usar Bulk add.",
   sessionExpired: "Tu sesión de Hypelist expiró. Recarga la página e inténtalo de nuevo.",
   tabSimple: "Simple",
-  tabYaml: "YAML (avanzado)",
+  tabYaml: "YAML",
+  tabManage: "Gestionar",
+  manageHint:
+    "Selecciona listas para hacer backup en YAML o eliminar permanentemente (con ritmo anti-ban).",
+  selectAllBtn: "Seleccionar todas",
+  clearSelectionBtn: "Limpiar",
+  refreshBtn: "Actualizar",
+  selectedCount: (selected, total) =>
+    `${selected} de ${total} seleccionada${total === 1 ? "" : "s"}`,
+  itemsCount: (n) => `${n} ítem${n === 1 ? "" : "s"}`,
+  noListsFound: "No se encontraron listas en tu cuenta.",
+  backupSelectedBtn: (n) => `Backup (${n}) .yaml`,
+  backupAllShortBtn: "Backup todas .yaml",
+  deleteSelectedBtn: (n) =>
+    n === 0 ? "Eliminar seleccionadas" : `Eliminar ${n} lista${n === 1 ? "" : "s"}`,
+  confirmDeletePrompt: (n) =>
+    `¿Eliminar ${n} lista${n === 1 ? "" : "s"} permanentemente? Esto no se puede deshacer.`,
+  confirmDeleteBtn: "Confirmar eliminación",
+  deletingProgress: (done, total, title) => `Eliminando ${done} de ${total}: ${title}`,
+  deleteDoneTitle: (n) => `¡${n} lista${n === 1 ? "" : "s"} eliminada${n === 1 ? "" : "s"}!`,
+  deleteDoneSummary: (deleted, failed) =>
+    `${deleted} eliminada${deleted === 1 ? "" : "s"}${failed ? ` · ${failed} con error` : ""}`,
+  backToManageBtn: "Volver a Gestionar",
   listLabel: "Lista",
   newListOption: "＋ Nueva lista",
   loadingLists: "Cargando tus listas…",

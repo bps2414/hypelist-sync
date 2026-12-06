@@ -8,6 +8,7 @@ import {
 } from "../api/schemas.ts";
 import { type ApplyResult, applyPlan, bestGuess, type Decision } from "../core/apply.ts";
 import { exportAllLists, exportList, specToYaml } from "../core/export.ts";
+import { type DeleteListsResult, deleteLists } from "../core/manage.ts";
 import {
   buildPlan,
   type Plan,
@@ -155,12 +156,17 @@ export function mountPanel(): void {
   });
 
   let view: "compose" | "review" | "done" = "compose";
+  let activeTab: "simple" | "yaml" | "manage" = draft.mode;
   let lists: ListSummary[] | undefined;
   const categories = new Map<string, Category[]>();
+  const selectedListIds = new Set<string>();
+  let confirmDelete = false;
   let plan: Plan | undefined;
   const decisions = new Map<PlannedItem, Decision>();
   const expandedRows = new Set<PlannedItem>();
   let results: ApplyResult[] = [];
+  let deleteResult: DeleteListsResult | undefined;
+  let doneMode: "apply" | "delete" = "apply";
   let progress: { label: string; done: number; total: number } | undefined;
   let activeAbort: AbortController | undefined;
 
@@ -245,6 +251,8 @@ export function mountPanel(): void {
     const user = pageUser();
     userLabel.textContent = user?.username ? `@${user.username}` : user ? "" : t().notSignedIn;
     if (!user) setError(t().signInRequired);
+    confirmDelete = false;
+    if (view === "compose" && activeTab === "manage") activeTab = draft.mode;
     render();
     if (user && !lists) void loadLists();
   }
@@ -309,7 +317,62 @@ export function mountPanel(): void {
     }
 
     const cooldownSec = Math.ceil(client.cooldownRemainingMs() / 1000);
-    if (view === "compose") {
+    if (view === "compose" && activeTab === "manage") {
+      const selected = selectedLists();
+      if (confirmDelete && selected.length > 0) {
+        footer.replaceChildren(
+          h(
+            "div",
+            { class: "confirm-box" },
+            h("span", { class: "confirm-note" }, m.confirmDeletePrompt(selected.length)),
+            h(
+              "div",
+              { class: "confirm-actions" },
+              h(
+                "button",
+                {
+                  class: "ghost",
+                  onclick: () => {
+                    confirmDelete = false;
+                    renderFooter();
+                  },
+                },
+                m.cancelBtn,
+              ),
+              h(
+                "button",
+                {
+                  class: "danger solid",
+                  disabled: cooldownSec > 0,
+                  onclick: () => void runDeleteSelected(),
+                },
+                m.confirmDeleteBtn,
+              ),
+            ),
+          ),
+        );
+      } else {
+        const etaSec = selected.length > 0 ? client.estimateDurationSeconds(0, selected.length) : 0;
+        footer.replaceChildren(
+          h(
+            "button",
+            {
+              class: "danger full",
+              disabled: selected.length === 0 || cooldownSec > 0,
+              onclick: () => {
+                confirmDelete = true;
+                renderFooter();
+              },
+            },
+            cooldownSec > 0
+              ? m.cooldownActive(cooldownSec)
+              : selected.length === 0
+                ? m.deleteSelectedBtn(0)
+                : `${m.deleteSelectedBtn(selected.length)} · ${m.etaEstimate(etaSec)}`,
+          ),
+        );
+      }
+    } else if (view === "compose") {
       footer.replaceChildren(
         h(
           "button",
@@ -337,6 +400,20 @@ export function mountPanel(): void {
           totalChanges === 0
             ? m.nothingToApply
             : `${m.applyBtn(counts.adds, counts.updates, counts.visualUpdates)} · ${m.etaEstimate(etaSec)}`,
+        ),
+      );
+    } else if (doneMode === "delete") {
+      footer.replaceChildren(
+        h(
+          "button",
+          {
+            class: "primary",
+            onclick: () => {
+              activeTab = "manage";
+              go("compose");
+            },
+          },
+          m.backToManageBtn,
         ),
       );
     } else {
@@ -391,46 +468,172 @@ export function mountPanel(): void {
   function renderCompose(): void {
     const m = t();
     const cooldownSec = Math.ceil(client.cooldownRemainingMs() / 1000);
+    const tabItems: readonly { id: "simple" | "yaml" | "manage"; label: string }[] = [
+      { id: "simple", label: m.tabSimple },
+      { id: "yaml", label: m.tabYaml },
+      { id: "manage", label: m.tabManage },
+    ];
     const tabs = h(
       "div",
       { class: "tabs", role: "tablist" },
-      ...(["simple", "yaml"] as const).map((mode) =>
+      ...tabItems.map((tab) =>
         h(
           "button",
           {
             role: "tab",
-            class: draft.mode === mode ? "active" : "",
-            "aria-selected": String(draft.mode === mode),
+            class: activeTab === tab.id ? "active" : "",
+            "aria-selected": String(activeTab === tab.id),
             onclick: () => {
-              draft.mode = mode;
-              save();
+              activeTab = tab.id;
+              confirmDelete = false;
+              if (tab.id === "simple" || tab.id === "yaml") {
+                draft.mode = tab.id;
+                save();
+              }
               render();
             },
           },
-          mode === "simple" ? m.tabSimple : m.tabYaml,
+          tab.label,
         ),
       ),
     );
+    const tabContent =
+      activeTab === "simple" ? simpleForm() : activeTab === "yaml" ? yamlForm() : manageForm();
     const nodes: (Node | false)[] = [
       cooldownSec > 0 && h("div", { class: "alert warn" }, m.cooldownActive(cooldownSec)),
       tabs,
-      ...(draft.mode === "simple" ? simpleForm() : yamlForm()),
-      h(
-        "label",
-        { class: "check" },
-        h("input", {
-          type: "checkbox",
-          checked: draft.updateExisting,
-          onchange: (event) => {
-            draft.updateExisting = (event.target as HTMLInputElement).checked;
-            save();
-          },
-        }),
-        m.updateExistingLabel,
-      ),
+      ...tabContent,
+      activeTab !== "manage" &&
+        h(
+          "label",
+          { class: "check" },
+          h("input", {
+            type: "checkbox",
+            checked: draft.updateExisting,
+            onchange: (event) => {
+              draft.updateExisting = (event.target as HTMLInputElement).checked;
+              save();
+            },
+          }),
+          m.updateExistingLabel,
+        ),
       pacingControl(),
     ];
     body.replaceChildren(...nodes.filter((n): n is Node => Boolean(n)));
+  }
+
+  function selectedLists(): ListSummary[] {
+    if (!lists) return [];
+    return lists.filter((l) => selectedListIds.has(l.uid));
+  }
+
+  function manageForm(): Node[] {
+    const m = t();
+    if (!lists) {
+      return [h("p", { class: "hint" }, m.loadingLists)];
+    }
+
+    const validIds = new Set(lists.map((l) => l.uid));
+    for (const id of [...selectedListIds]) {
+      if (!validIds.has(id)) selectedListIds.delete(id);
+    }
+
+    const refreshBtn = h(
+      "button",
+      {
+        class: "chip",
+        onclick: () => {
+          confirmDelete = false;
+          lists = undefined;
+          render();
+          void loadLists();
+        },
+      },
+      m.refreshBtn,
+    );
+
+    if (lists.length === 0) {
+      return [
+        h("div", { class: "row start" }, refreshBtn),
+        h("div", { class: "alert info" }, m.noListsFound),
+      ];
+    }
+
+    const selected = selectedLists();
+    const allSelected = selected.length === lists.length;
+
+    const toolbar = h(
+      "div",
+      { class: "row start" },
+      h(
+        "button",
+        {
+          class: "chip",
+          onclick: () => {
+            confirmDelete = false;
+            if (allSelected) {
+              selectedListIds.clear();
+            } else {
+              for (const list of lists ?? []) selectedListIds.add(list.uid);
+            }
+            render();
+          },
+        },
+        allSelected ? m.clearSelectionBtn : m.selectAllBtn,
+      ),
+      h(
+        "button",
+        {
+          class: "chip accent",
+          onclick: () => void runBackupSelected(),
+        },
+        selected.length > 0 ? m.backupSelectedBtn(selected.length) : m.backupAllShortBtn,
+      ),
+      refreshBtn,
+    );
+
+    const rows = h(
+      "div",
+      { class: "manage-list" },
+      ...lists.map((list) => {
+        const isSelected = selectedListIds.has(list.uid);
+        const metaParts = [m.typeLabels[fromApiListType(list.type)]];
+        if (typeof list.itemsCount === "number") metaParts.push(m.itemsCount(list.itemsCount));
+        metaParts.push(list.isPublic ? m.publicWord : m.privateWord);
+
+        return h(
+          "label",
+          { class: `manage-row${isSelected ? " selected" : ""}` },
+          h("input", {
+            type: "checkbox",
+            checked: isSelected,
+            onchange: (event) => {
+              confirmDelete = false;
+              if ((event.target as HTMLInputElement).checked) selectedListIds.add(list.uid);
+              else selectedListIds.delete(list.uid);
+              render();
+            },
+          }),
+          h(
+            "div",
+            { class: "manage-info" },
+            h("span", { class: "manage-title" }, list.title),
+            h("span", { class: "manage-meta" }, metaParts.join(" · ")),
+          ),
+        );
+      }),
+    );
+
+    return [
+      toolbar,
+      h(
+        "div",
+        { class: "row" },
+        h("span", { class: "hint" }, m.manageHint),
+        h("span", { class: "count" }, m.selectedCount(selected.length, lists.length)),
+      ),
+      rows,
+    ];
   }
 
   function simpleForm(): Node[] {
@@ -1288,6 +1491,10 @@ export function mountPanel(): void {
   }
 
   function renderDone(): void {
+    if (doneMode === "delete" && deleteResult) {
+      renderDeleteDone(deleteResult);
+      return;
+    }
     const m = t();
     const stopped = results.find((r) => r.stopped)?.stopped;
     const failed = results.some((r) => r.failed.length > 0);
@@ -1334,6 +1541,44 @@ export function mountPanel(): void {
               ...r.failed.map((f) => h("li", {}, `${f.title}: ${f.error}`)),
             ),
         ),
+      ),
+    );
+  }
+
+  function renderDeleteDone(res: DeleteListsResult): void {
+    const m = t();
+    const failed = res.failed.length > 0;
+    const tone = res.stopped ? "bad" : failed ? "warn" : "";
+
+    body.replaceChildren(
+      h(
+        "div",
+        { class: `done ${tone}` },
+        h("div", { class: "big" }, res.stopped ? "🛡️" : failed ? "!" : "✓"),
+        h(
+          "strong",
+          {},
+          res.stopped ? m.doneStopped : failed ? m.doneWarn : m.deleteDoneTitle(res.deleted.length),
+        ),
+      ),
+      ...(res.stopped ? [h("div", { class: "alert warn" }, res.stopped.message)] : []),
+      h(
+        "section",
+        { class: "card" },
+        h("div", { class: "meta pad" }, m.deleteDoneSummary(res.deleted.length, res.failed.length)),
+        res.deleted.length > 0 &&
+          h(
+            "details",
+            { class: "present", open: res.deleted.length <= 8 },
+            h("summary", {}, m.deleteDoneTitle(res.deleted.length)),
+            h("ul", {}, ...res.deleted.map((l) => h("li", {}, l.title))),
+          ),
+        res.failed.length > 0 &&
+          h(
+            "ul",
+            { class: "fails" },
+            ...res.failed.map((f) => h("li", {}, `${f.list.title}: ${f.error}`)),
+          ),
       ),
     );
   }
@@ -1409,6 +1654,84 @@ export function mountPanel(): void {
       progress = undefined;
       activeAbort = undefined;
       setYaml(specToYaml(exported));
+    } catch (error) {
+      progress = undefined;
+      activeAbort = undefined;
+      setError(errorText(error));
+      renderFooter();
+    }
+  }
+
+  async function runBackupSelected(): Promise<void> {
+    if (!lists || lists.length === 0) return;
+    const selected = selectedLists();
+    const target = selected.length > 0 ? selected : lists;
+    setError();
+    activeAbort = new AbortController();
+    progress = { label: t().loadingAccount, done: 0, total: target.length };
+    renderFooter();
+    try {
+      const exported = await exportAllLists(client, target, {
+        signal: activeAbort.signal,
+        onProgress: (label) => {
+          if (!progress) return;
+          progress.done += 1;
+          progress.label = label;
+          renderFooter();
+        },
+      });
+      progress = undefined;
+      activeAbort = undefined;
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadText(`hypelist-backup-${stamp}.yaml`, specToYaml(exported));
+      renderFooter();
+    } catch (error) {
+      progress = undefined;
+      activeAbort = undefined;
+      setError(errorText(error));
+      renderFooter();
+    }
+  }
+
+  async function runDeleteSelected(): Promise<void> {
+    const m = t();
+    const target = selectedLists();
+    if (target.length === 0) return;
+    setError();
+    confirmDelete = false;
+    activeAbort = new AbortController();
+    progress = {
+      label: m.deletingProgress(0, target.length, target[0]?.title ?? ""),
+      done: 0,
+      total: target.length,
+    };
+    renderFooter();
+    try {
+      const res = await deleteLists(client, target, {
+        signal: activeAbort.signal,
+        onProgress: (step) => {
+          if (!progress) return;
+          progress.done += 1;
+          const title = step.split(": ").slice(1).join(": ");
+          progress.label = m.deletingProgress(progress.done, target.length, title);
+          renderFooter();
+        },
+      });
+      deleteResult = res;
+      doneMode = "delete";
+      for (const removed of res.deleted) {
+        selectedListIds.delete(removed.uid);
+        if (draft.listId === removed.uid) {
+          draft.listId = "";
+          save();
+        }
+      }
+      progress = undefined;
+      activeAbort = undefined;
+      lists = undefined;
+      categories.clear();
+      if (client.cooldownRemainingMs() === 0) void loadLists();
+      go("done");
     } catch (error) {
       progress = undefined;
       activeAbort = undefined;
@@ -1510,6 +1833,7 @@ export function mountPanel(): void {
         },
       });
       plan = undefined;
+      doneMode = "apply";
       progress = undefined;
       activeAbort = undefined;
       lists = undefined;

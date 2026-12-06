@@ -126,7 +126,7 @@ export interface VisualUpdateResult {
   warning?: string;
 }
 
-type Method = "GET" | "POST" | "PATCH";
+type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
 const MAX_SEARCH_CACHE = 250;
 const MAX_RETRY_AFTER_MS = 60_000;
@@ -373,6 +373,11 @@ export class HypelistClient {
       applied: false,
       warning: lastWarning ?? "Could not update list cover/description on this Hypelist endpoint.",
     };
+  }
+
+  /** Permanently deletes a list on the user's account, respecting write pacing and circuit breaker. */
+  async deleteList(listId: string, signal?: AbortSignal): Promise<void> {
+    await this.request("DELETE", `/hypelists/hypelist/${listId}`, undefined, signal);
   }
 
   async items(listId: string, signal?: AbortSignal): Promise<Item[]> {

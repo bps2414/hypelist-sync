@@ -50,13 +50,12 @@ jobs:
 
       - name: Sign on addons.mozilla.org (unlisted, non-blocking)
         id: sign
-        continue-on-error: true
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           pnpm exec web-ext sign --channel unlisted --source-dir dist/extension \
-            --artifacts-dir web-ext-artifacts --approval-timeout 180000
+            --artifacts-dir web-ext-artifacts --approval-timeout 300000 || true
           if ls web-ext-artifacts/*.xpi >/dev/null 2>&1; then
             mv web-ext-artifacts/*.xpi "hypelist-sync-$VERSION.xpi"
             echo "signed=true" >> "$GITHUB_OUTPUT"
@@ -72,7 +71,9 @@ jobs:
             gh release create "$GITHUB_REF_NAME" \
               "hypelist-sync-$VERSION.xpi" \
               "hypelist-sync-$VERSION.zip" \
-              --title "$GITHUB_REF_NAME" --generate-notes
+              --title "$GITHUB_REF_NAME" \
+              --notes "Firefox: click \`hypelist-sync-$VERSION.xpi\` to install the Mozilla-signed add-on. Chrome/Edge: extract \`hypelist-sync-$VERSION.zip\` and use **Load unpacked**." \
+              --generate-notes
           else
             gh release create "$GITHUB_REF_NAME" \
               "hypelist-sync-$VERSION.zip" \
@@ -84,8 +85,8 @@ jobs:
       - name: Point updates.json at the signed XPI
         if: steps.sign.outputs.signed == 'true'
         run: |
-          git fetch origin main
-          git checkout main
+          git fetch origin main:refs/remotes/origin/main
+          git checkout -B main origin/main
           node scripts/updates-json.ts "$VERSION" \
             "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/hypelist-sync-$VERSION.xpi"
           git config user.name "github-actions[bot]"

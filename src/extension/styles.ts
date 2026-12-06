@@ -73,6 +73,8 @@ footer button { flex: 1; }
 .ghost:hover { background: var(--line); }
 .danger { padding: 9px 14px; border-radius: 999px; background: var(--bad-bg); color: var(--bad); font-weight: 600; flex: 0 0 auto !important; }
 .danger:hover { opacity: .85; }
+.danger.full { flex: 1 !important; padding: 11px 16px; }
+.danger.solid { background: var(--bad); color: #fff; padding: 11px 16px; flex: 1 !important; }
 .chip { padding: 6px 11px; border-radius: 999px; background: var(--soft); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
 .chip:hover { background: var(--line); }
 .chip.accent { background: var(--info-bg); color: var(--info); font-weight: 600; }
@@ -224,4 +226,20 @@ details.box .box-body { display: flex; flex-direction: column; gap: 10px; margin
 .bar { height: 6px; border-radius: 999px; background: var(--soft); overflow: hidden; }
 .bar span { display: block; height: 100%; background: var(--accent); transition: width .2s; }
 .progress .label { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.manage-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.manage-row {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; cursor: pointer;
+  border-top: 1px solid var(--line); background: var(--bg); user-select: none;
+}
+.manage-row:first-child { border-top: 0; }
+.manage-row:hover { background: var(--soft); }
+.manage-row.selected { background: var(--bad-bg); }
+.manage-row input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 auto; accent-color: var(--bad); cursor: pointer; }
+.manage-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.manage-title { font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.manage-meta { font-size: 12px; color: var(--muted); }
+.confirm-box { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.confirm-note { font-size: 12.5px; font-weight: 600; color: var(--bad); }
+.confirm-actions { display: flex; gap: 8px; }
 `;
